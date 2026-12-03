@@ -1,141 +1,61 @@
-<h1 align="center">
-  <img src="./src-tauri/icons/icon.png" alt="Clash" width="128" />
-  <br>
-  Continuation of <a href="https://github.com/zzzgydi/clash-verge">Clash Verge</a>
-  <br>
-</h1>
+# OmniProxy — 全能双核融合代理客户端（Desktop & Android / Android TV）
 
-<h3 align="center">
-A Clash Meta GUI based on <a href="https://github.com/tauri-apps/tauri">Tauri</a>.
-</h3>
+`OmniProxy` 是融合 **Clash Verge Rev（Mihomo `v1.19.33` 规则路由与策略组生态）**、**v2rayNG（Xray-core `v26.11.9` 顶级抗审查传输 + `hev-socks5-tunnel v2.20.0` 原生双 TUN 栈 + Android 系统级能力）** 以及 **代数隔离会话、预检放行与防泄漏状态机** 的全平台代理工程。
 
-<p align="center">
-  Languages:
-  <a href="./docs/README_en.md">English</a> ·
-  <a href="./docs/README_es.md">Español</a> ·
-  <a href="./docs/README_fa.md">فارسی</a> ·
-  <a href="./docs/README_ja.md">日本語</a> ·
-  <a href="./docs/README_ko.md">한국어</a> ·
-  <a href="./docs/README_pt.md">Português</a> ·
-  <a href="./docs/README_ru.md">Русский</a> ·
-  <a href="./README.md">简体中文</a>
-</p>
+## 核心架构与目录结构
 
-## Preview
+- `core/`（`github.com/omniproxy/core`）：**跨端 Go 统一核心层**
+  - `subscription/`：全格式订阅解析、远程 `Subscription-Userinfo` 流量/到期元数据提取、`proxy-providers` 展平与 15+ 协议 URI 导入导出。
+  - `qrcode/`：纯 Go 离线 ISO/IEC 18004 二维码 PNG 编码与图像解码器。
+  - `xray/`：纯函数化 Xray 抗 DPI 出站构建器（`XHTTP`、`XDrive + Mux.Cool`、`FinalMask` TLS/REALITY `Fragment` + UDP `Noise` + `UDPHop`、`MASQUE`、`mldsa65Verify`）及受控回环 SOCKS5 协处理器监管器。
+  - `chain/`：支持 `single`、`chain`（`1..N` 跳 + 可选固定出口）与 `hybrid_xray_mihomo` 自动双核级联编译器，以及 `guard.go` 增强后置不变量守卫与受控 `EnableUDP` 策略。
+  - `engine/`：端到端双核连接/断开状态机（`omni_runtime.go`）、无入站批量真连接测速（`delay.go`）与流媒体/AI 解锁预检。
+  - `sync/`：`OMNISYNC1`（`Argon2id + AES-256-GCM`）跨端同步信封、HTTPS WebDAV 推送/拉取及带 `.bak` 快照回滚的 V1–V3 -> V4 配置迁移器（`migrate.go`）。
+  - `cmd/omnicore-cli/` & `cmd/omnisign/`：无命令行明文泄露的跨平台 JSON-over-stdin 桥接程序（支持 Windows/macOS/Linux `amd64`/`arm64`）与 Minisign 兼容的 Ed25519 发布清单签名校验工具。
+- `desktop/`：**Tauri 2 + Rust + React 19 全能双模桌面端**
+  - 双核会话控制（`omni_session.rs` + Windows `JobObject` 防孤儿进程绑定）、受控 `sing-tun` + `wintun.dll` 哈希校验与非管理员优雅降级（`omni_tun.rs`）、Merge/JS 脚本增强管线（`omni_enhance.rs`）、独立沙盒候选链路解锁预检（`omni_precheck.rs`）及跨平台凭据保护（Windows DPAPI / macOS & Linux AES-256-GCM）。
+- `android/`：**Kotlin + Jetpack Compose + C-JNI 安卓手机与 Android TV 客户端**（`dev.omniproxy.android`）
+  - 独立 `:core` 守护进程（`CoreDaemonService` + `DaemonClient` 跨进程状态同步）、`sing-tun` / `hev-socks5-tunnel` 真双栈切换、完整 `BrowserDialer` 控制 WebSocket 与 XHTTP `packet-up` 循环、可视化分应用选择器（`AppPickerDialog`）、纯代理模式（`OmniProxyOnlyService`）、Root TProxy、桌面微件/快捷方式/Tasker 广播自动化及 Android TV D-Pad 横屏大屏 + 局域网配对同步（`TvMainScreen` + `LanPairingServer`）。
 
-| Dark                             | Light                             |
-| -------------------------------- | --------------------------------- |
-| ![预览](./docs/preview_dark.png) | ![预览](./docs/preview_light.png) |
+## 桌面连接适配
 
-## Install
+- Go 编译器输出 `xrayHopCount`，桌面会话与预检只将对应的前缀节点交给 Xray，后续节点保留在 Mihomo。更新时先构建 Go CLI，再构建桌面端；旧 CLI 缺失该字段时会明确拒绝启动混合链路。
+- Windows Simple 与 Pro 共用运行内核，通过已提交配置的身份判断当前归属；成功切换或断开会撤销旧会话的恢复资格，切换失败则恢复并复检原配置。
+- 系统代理开关有独立的意图版本，回滚和网络恢复不会用旧连接参数覆盖操作期间的新选择。记录意图不会授予未验证链路系统代理权限。
+- Pro 状态由共享 store 管理，窗口可见时每 2 秒刷新，重新聚焦时立即读取；过期轮询和命令响应不能覆盖新状态。
 
-请到发布页面下载对应的安装包：[Release page](https://github.com/clash-verge-rev/clash-verge-rev/releases)<br>
-Go to the [Release page](https://github.com/clash-verge-rev/clash-verge-rev/releases) to download the corresponding installation package<br>
-Supports Windows (x64/x86), Linux (x64/arm64) and macOS 11+ (intel/apple).
-支持 Windows (x64/x86)、Linux (x64/arm64) 和 macOS 11+ (intel/apple)。
+回归结果与验证边界见[连接集成记录](docs/superpowers/plans/2026-12-02-chain-session-integration.md)。现有发行包及真机验收记录早于本轮修改，不能替代新源码的设备验收。
 
-#### 我应当怎样选择发行版
+## 一键构建、验证与合规打包脚本
 
-| 版本        | 特征                                     | 链接                                                                                   |
-| :---------- | :--------------------------------------- | :------------------------------------------------------------------------------------- |
-| Stable      | 正式版，高可靠性，适合日常使用。         | [Release](https://github.com/clash-verge-rev/clash-verge-rev/releases)                 |
-| Alpha(废弃) | 测试发布流程。                           | [Alpha](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/alpha)         |
-| AutoBuild   | 滚动更新版，适合测试反馈，可能存在缺陷。 | [AutoBuild](https://github.com/clash-verge-rev/clash-verge-rev/releases/tag/autobuild) |
+在 Windows PowerShell 5.1 中按需执行：
 
-#### 安装说明和常见问题，请到 [文档页](https://clash-verge-rev.github.io/) 查看
+```powershell
+# 1. 下载/暂存并按 SHA-256 校验全部固定版本运行时产物（Mihomo / Xray / Wintun / hev-socks5-tunnel / 规则集）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\stage-runtime-assets.ps1
 
-### TG 频道: [@clash_verge_rev](https://t.me/clash_verge_re)
+# 2. Go 统一核心层全量测试、go vet 与 omnicore-cli 构建
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-omnicore.ps1
 
----
+# 3. 交叉编译五平台（Windows / macOS / Linux amd64 & arm64）omnicore-cli
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-cross-platform.ps1
 
-## Promotion
+# 4. 桌面端前端构建、架构门禁与 Rust 二进制集成测试
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\test-desktop.ps1
 
-### ✈️ [AI云边 -- 全新架构机场 ClaudeBorder](https://cruise.54678999.xyz/#/register?code=58q5UJZc)
+# 5. Android 多架构（arm64-v8a & x86_64）单元测试、Lint、AndroidTest 编译与 16KiB ELF 对齐校验
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-android-matrix.ps1
 
-🔥热销中使用本链接注册即送 **3 天免费试用**，每日 **1GB 流量**：👉 [点此注册](https://cruise.54678999.xyz/#/register?code=58q5UJZc)
+# 6. 组装 Windows x64 干净便携包、执行 PE 静态导入表审计与双核回环零残留冒烟验证
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-desktop-portable.ps1
 
-#### AI云边 -- 全新架构机场。
-
-- 💻 多次**技术迭代后**全新亮相。
-- 🗺 全**高速稳定**正价节点。
-- 🌏 **海外团队**，不跑路
-- 🚀 线路**冗余**设计，**自动化运维**对抗各类封锁
-- 👨‍🦲 团队架构师为**大厂**网络架构师
-- 💰 极致**稳定**，亲民价**价格**
-- 🌐 全面支持**流媒体及各AI访问**
-- 🙋 7*12小时真人客服。解决您的各类问题。
-
-🌐 官网：👉 [https://www.claudeborder.com](https://cruise.54678999.xyz/#/register?code=58q5UJZc)
-
-### 🤖 [GPTKefu —— 与 Crisp 深度整合的 AI 智能客服平台](https://gptkefu.com)
-
-- 🧠 深度理解完整对话上下文 + 图片识别，自动给出专业、精准的回复，告别机械式客服。
-- ♾️ **不限回答数量**，无额度焦虑，区别于其他按条计费的 AI 客服产品。
-- 💬 售前咨询、售后服务、复杂问题解答，全场景轻松覆盖，真实用户案例已验证效果。
-- ⚡ 3 分钟极速接入，零门槛上手，即刻提升客服效率与客户满意度。
-- 🎁 高级套餐免费试用 14 天，先体验后付费：👉 [立即试用](https://gptkefu.com)
-- 📢 智能客服TG 频道：[@crisp_ai](https://t.me/crisp_ai)
-
----
-
-## Features
-
-- 基于性能强劲的 Rust 和 Tauri 2 框架
-- 内置[Clash.Meta(mihomo)](https://github.com/MetaCubeX/mihomo)内核，并支持切换 `Alpha` 版本内核。
-- 简洁美观的用户界面，支持自定义主题颜色、代理组/托盘图标以及 `CSS Injection`。
-- 配置文件管理和增强（Merge 和 Script），配置文件语法提示。
-- 系统代理和守卫、`TUN(虚拟网卡)` 模式。
-- 可视化节点和规则编辑
-- WebDav 配置备份和同步
-
-### FAQ
-
-Refer to [Doc FAQ Page](https://clash-verge-rev.github.io/faq/windows.html)
-
-### Donation
-
-[捐助Clash Verge Rev的开发](https://github.com/sponsors/clash-verge-rev)
-
-## Development
-
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for more details.
-
-To run the development server, execute the following commands after all prerequisites for **Tauri** are installed:
-
-```shell
-pnpm i
-pnpm run prebuild
-pnpm dev
+# 7. 生成 Ed25519 / Minisign 发布清单签名并打包 GPL-3.0 合规源码归档包
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\sign-release-manifest.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\create-compliance-bundle.ps1
 ```
 
-`pnpm dev` preserves the Development Channel's installed service state: an
-existing service is used, while a previously uninstalled service remains
-uninstalled and the app starts in Sidecar mode. Use `pnpm dev:service` to
-explicitly install or update the isolated development service before launch,
-or `pnpm dev:sidecar` to force the unprivileged Sidecar workflow.
+## 文档与许可说明
 
-## Contributions
-
-Issue and PR welcome!
-
-## Acknowledgement
-
-Clash Verge rev was based on or inspired by these projects and so on:
-
-- [zzzgydi/clash-verge](https://github.com/zzzgydi/clash-verge): A Clash GUI based on tauri. Supports Windows, macOS and Linux.
-- [tauri-apps/tauri](https://github.com/tauri-apps/tauri): Build smaller, faster, and more secure desktop applications with a web frontend.
-- [Dreamacro/clash](https://github.com/Dreamacro/clash): A rule-based tunnel in Go.
-- [MetaCubeX/mihomo](https://github.com/MetaCubeX/mihomo): A rule-based tunnel in Go.
-- [Fndroid/clash_for_windows_pkg](https://github.com/Fndroid/clash_for_windows_pkg): A Windows/macOS GUI based on Clash.
-- [vitejs/vite](https://github.com/vitejs/vite): Next generation frontend tooling. It's fast!
-
-## Privacy
-
-Clash Verge Rev 不收集任何用户数据，配置与日志仅保存在本地。详见[隐私政策](./PRIVACY.md)。
-
-Clash Verge Rev does not collect any user data; configuration and logs stay on
-your own device. See the [Privacy Policy](./PRIVACY.md) for details.
-
-## License
-
-GPL-3.0 License. See [License here](./LICENSE) for details.
+- 源码复现构建说明：[docs/SOURCE.md](./docs/SOURCE.md)
+- 17 项工程验收状态矩阵：[docs/ACCEPTANCE_STATUS.md](./docs/ACCEPTANCE_STATUS.md)
+- 开源许可证：**GPL-3.0-only**（见 [LICENSE](./LICENSE) 与 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）

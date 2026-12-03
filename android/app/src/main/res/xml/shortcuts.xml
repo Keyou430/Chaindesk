@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:enabled="true"
+        android:icon="@android:drawable/ic_media_play"
+        android:shortcutId="omni_connect"
+        android:shortcutLongLabel="@string/shortcut_connect_long"
+        android:shortcutShortLabel="@string/shortcut_connect_short">
+        <intent
+            android:action="dev.omniproxy.android.SHORTCUT_CONNECT"
+            android:targetClass="dev.chaindesk.android.MainActivity"
+            android:targetPackage="dev.omniproxy.android" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@android:drawable/ic_media_pause"
+        android:shortcutId="omni_disconnect"
+        android:shortcutLongLabel="@string/shortcut_disconnect_long"
+        android:shortcutShortLabel="@string/shortcut_disconnect_short">
+        <intent
+            android:action="dev.omniproxy.android.SHORTCUT_DISCONNECT"
+            android:targetClass="dev.chaindesk.android.MainActivity"
+            android:targetPackage="dev.omniproxy.android" />
+    </shortcut>
+    <shortcut
+        android:enabled="true"
+        android:icon="@android:drawable/ic_menu_camera"
+        android:shortcutId="omni_qr"
+        android:shortcutLongLabel="@string/shortcut_qr_long"
+        android:shortcutShortLabel="@string/shortcut_qr_short">
+        <intent
+            android:action="dev.omniproxy.android.SHORTCUT_QR"
+            android:targetClass="dev.chaindesk.android.MainActivity"
+            android:targetPackage="dev.omniproxy.android" />
+    </shortcut>
+</shortcuts>

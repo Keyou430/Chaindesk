@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OmniProxy</string>
+    <string name="probe_running">Checking the native core…</string>
+    <string name="probe_description">A0 development probe. Load a dedicated SS → SOCKS5 test fixture, then authorize the VPN. Traffic and device compatibility have not been accepted. Test credentials remain in memory only.</string>
+    <string name="probe_failure">Native check failed: %1$s</string>
+    <string name="fixture_import">Load A0 test fixture</string>
+    <string name="fixture_ready">Fixture validated. VPN has not started.</string>
+    <string name="fixture_invalid">Invalid fixture, active session, or native core unavailable.</string>
+    <string name="vpn_start">Authorize and start VPN</string>
+    <string name="vpn_stop">Stop VPN</string>
+    <string name="vpn_channel">OmniProxy Tunnel</string>
+    <string name="vpn_starting">Starting OmniProxy tunnel…</string>
+    <string name="vpn_tun_ready">TUN running · chain traffic unverified</string>
+    <string name="vpn_blocked">Probe failed or network changed · stop VPN before retrying</string>
+    <string name="vpn_not_established">VPN was not established. This attempt did not capture traffic.</string>
+    <string name="vpn_requested">Start requested. Check the VPN notification; this is not a verified connection result.</string>
+    <string name="vpn_denied">VPN authorization was not granted.</string>
+    <string name="notification_required">Allow notifications to keep the VPN status and stop action visible.</string>
+    <string name="shortcut_connect_short">启动代理</string>
+    <string name="shortcut_connect_long">一键启动 OmniProxy 隧道</string>
+    <string name="shortcut_disconnect_short">断开代理</string>
+    <string name="shortcut_disconnect_long">安全断开 OmniProxy 隧道</string>
+    <string name="shortcut_qr_short">识别二维码</string>
+    <string name="shortcut_qr_long">从二维码图片导入节点</string>
+    <string name="widget_title">OmniProxy 双核</string>
+    <string name="widget_toggle">切换连接</string>
+</resources>

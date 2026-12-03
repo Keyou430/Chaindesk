@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "mihomo": {
+    "version": "1.19.33",
+    "windowsAmd64Sha256": "0b4c7353057a78de8a09db445351aadec7d72a4f48adc7d99691f3c5ff74d3da",
+    "archiveName": "mihomo-windows-amd64-v2-v1.19.33.zip"
+  },
+  "xray": {
+    "version": "26.11.9",
+    "windowsAmd64ZipUrl": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip",
+    "windowsAmd64ZipSha256": "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d",
+    "windowsAmd64ExeSha256": "1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185",
+    "wintunDllSha256": "e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce",
+    "androidArm64ZipUrl": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-android-arm64-v8a.zip",
+    "androidArm64ZipSha256": "edcefc25b9b3195b11e18624c8269a969d6aabc39c6298a9a5ab29de15d46f3b",
+    "androidArm64BinSha256": "dbfe83c136ebb58635f5ad4e21d1df077473aa6fc4bfa1b7ee193516d0af8255"
+  },
+  "hevSocks5Tunnel": {
+    "version": "2.20.0",
+    "aarUrl": "https://github.com/heiher/hev-socks5-tunnel/releases/download/2.20.0/hev-socks5-tunnel.aar",
+    "aarSha256": "ae8a2e96b80b4eccccd037805a4bb4a278090c89dbcae8bc6fcb7634e9a255b9"
+  },
+  "rules": {
+    "geoipSha256": "90b78ab861c1cdc3f871f305f9ceedfb8d6d6329e3a40295e6773e057297384c",
+    "geositeSha256": "85073a00a3c3eb80ac76b97df2f97f7dab00cb36c8b5e7ed2354cbd016f8b088",
+    "androidRuleDir": "19f81c0fda5b505c0b186bcbc67cc5f8226aafd3",
+    "androidGeoipSha256": "d4ec4c5e5d5a38c1399964ea9fd8c94288426a3b31b483904b67819fc07f4466",
+    "androidGeositeSha256": "55c0ff0bb7a75de661de7a30984ece344d9c7840a37a92893b59af9f4baed280"
+  }
+}

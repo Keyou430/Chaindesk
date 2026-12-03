@@ -1,0 +1,122 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Android fd ownership, required SOCKS5 authentication and protected packet policy; verified private module copies and temporary modfile",
+  "files": [
+    {
+      "modulePath": "github.com/metacubex/gvisor@v0.0.0-20260922041103-e2cbcd6e7400/pkg/tcpip/link/fdbased/packet_dispatchers.go",
+      "sourceSha256": "ae3d42b25774148658759ff32f2e5d10a0d93f28db13791656835ad4417412f0",
+      "outputName": "gvisor-packet_dispatchers.go",
+      "edits": [
+        {
+          "before": "import (\n",
+          "after": "import (\n\t\"sync\"\n"
+        },
+        {
+          "before": "type readVDispatcher struct {\n\tstopfd.StopFD",
+          "after": "type readVDispatcher struct {\n\tstopfd.StopFD\n\tstopOnce sync.Once\n\treleaseOnce sync.Once"
+        },
+        {
+          "before": "func (d *readVDispatcher) release() {\n\td.buf.release()\n\td.mgr.close()\n}",
+          "after": "func (d *readVDispatcher) Stop() {\n\td.stopOnce.Do(d.StopFD.Stop)\n}\n\nfunc (d *readVDispatcher) release() {\n\td.releaseOnce.Do(func() {\n\t\td.Stop()\n\t\td.buf.release()\n\t\td.mgr.close()\n\t\t_ = unix.Close(d.EFD)\n\t})\n}"
+        }
+      ]
+    },
+    {
+      "modulePath": "github.com/metacubex/gvisor@v0.0.0-20260922041103-e2cbcd6e7400/pkg/tcpip/link/fdbased/endpoint.go",
+      "sourceSha256": "02777ed32eb038951e0f5d69f91a690fdc89283d0de0c445cdf5c0de2b36794a",
+      "outputName": "gvisor-endpoint.go",
+      "edits": [
+        {
+          "before": "func (e *endpoint) Close() {}",
+          "after": "func (e *endpoint) Close() {\n\te.Attach(nil)\n\te.Wait()\n\tfor _, dispatcher := range e.inboundDispatchers {\n\t\tdispatcher.release()\n\t}\n}"
+        }
+      ]
+    },
+    {
+      "modulePath": "github.com/metacubex/sing-tun@v0.4.28/stack_gvisor.go",
+      "sourceSha256": "45fb9d63e825c40f90797535d299e44cd1a9737ec08e112cc3d4b53b6fa89180",
+      "outputName": "sing-tun-stack_gvisor.go",
+      "edits": [
+        {
+          "before": "ipStack, err := NewGVisorStackWithOptions(linkEndpoint, nicOptions)\n\tif err != nil {\n\t\treturn err\n\t}",
+          "after": "ipStack, err := NewGVisorStackWithOptions(linkEndpoint, nicOptions)\n\tif err != nil {\n\t\tlinkEndpoint.Close()\n\t\treturn err\n\t}"
+        }
+      ]
+    },
+    {
+      "modulePath": "github.com/metacubex/mihomo@v1.19.33/transport/socks5/socks5.go",
+      "sourceSha256": "d1a79ea49d3567e4cd3d42477cb3984b1fee38fd3ccea6f5b435c70701e104fd",
+      "outputName": "mihomo-socks5.go",
+      "edits": [
+        {
+          "before": "\tif buf[1] == 2 {\n\t\tif user == nil {",
+          "after": "\tif user != nil && buf[1] != 2 {\n\t\treturn nil, ErrAuth\n\t}\n\n\tif buf[1] == 2 {\n\t\tif user == nil {"
+        }
+      ]
+    },
+    {
+      "modulePath": "github.com/metacubex/mihomo@v1.19.33/component/dialer/socket_hook.go",
+      "sourceSha256": "bc0d0923ed1c9471d0934d5a1df8cfa5ed3a9a28e60dd4e498519da1cdf00309",
+      "outputName": "mihomo-dialer-socket-hook.go",
+      "edits": [
+        {
+          "before": "\t\"net\"\n",
+          "after": "\t\"net\"\n\t\"net/netip\"\n"
+        },
+        {
+          "before": "var DefaultSocketHook SocketControl",
+          "after": "var DefaultSocketHook SocketControl\n\n// DefaultPacketConnHook applies a session policy around packet socket creation.\nvar DefaultPacketConnHook func(network string, remote netip.AddrPort, create func() (net.PacketConn, error)) (net.PacketConn, error)"
+        },
+        {
+          "before": "func socketHookToListenConfig(lc *net.ListenConfig) {\n\taddControlToListenConfig(lc, func(ctx context.Context, network, address string, c syscall.RawConn) error {\n\t\treturn DefaultSocketHook(network, address, c)\n\t})\n}",
+          "after": "func socketHookToListenConfig(lc *net.ListenConfig, remote netip.AddrPort) {\n\taddControlToListenConfig(lc, func(ctx context.Context, network, address string, c syscall.RawConn) error {\n\t\tif remote.IsValid() {\n\t\t\taddress = remote.String()\n\t\t}\n\t\treturn DefaultSocketHook(network, address, c)\n\t})\n}"
+        }
+      ]
+    },
+    {
+      "modulePath": "github.com/metacubex/mihomo@v1.19.33/component/dialer/dialer.go",
+      "sourceSha256": "48c2967fb764218796ea3796c361d97304062270fff3f287717223021c16724d",
+      "outputName": "mihomo-dialer.go",
+      "edits": [
+        {
+          "before": "\treturn lc.ListenPacket(ctx, network, address)",
+          "after": "\tcreate := func() (net.PacketConn, error) { return lc.ListenPacket(ctx, network, address) }\n\tif DefaultPacketConnHook != nil {\n\t\treturn DefaultPacketConnHook(network, rAddrPort, create)\n\t}\n\treturn create()"
+        },
+        {
+          "before": "socketHookToListenConfig(lc)",
+          "after": "socketHookToListenConfig(lc, rAddrPort)"
+        }
+      ]
+    },
+    {
+      "modulePath": "github.com/metacubex/mihomo@v1.19.33/transport/anytls/util/routine.go",
+      "sourceSha256": "a4a6408ca48c0a6ba3db72909b67f771213e7a7debeacefc8878c9b67b095777",
+      "outputName": "mihomo-anytls-routine.go",
+      "edits": [
+        {
+          "before": "\t\tfor {\n\t\t\ttime.Sleep(d)\n\t\t\tf()\n\t\t\tselect {\n\t\t\tcase <-ctx.Done():\n\t\t\t\treturn\n\t\t\tdefault:\n\t\t\t}\n\t\t}",
+          "after": "\t\tclock := time.NewTimer(d)\n\t\tdefer clock.Stop()\n\t\tfor {\n\t\t\tselect {\n\t\t\tcase <-ctx.Done():\n\t\t\t\treturn\n\t\t\tcase <-clock.C:\n\t\t\t\tif ctx.Err() != nil {\n\t\t\t\t\treturn\n\t\t\t\t}\n\t\t\t\tf()\n\t\t\t\tclock.Reset(d)\n\t\t\t}\n\t\t}"
+        }
+      ]
+    },
+    {
+      "modulePath": "github.com/metacubex/mihomo@v1.19.33/adapter/outbound/socks5.go",
+      "sourceSha256": "e868055e8ce0d9f011d6b602d28977f8297d0e9d31e57306c68458527694aa9b",
+      "outputName": "mihomo-outbound-socks5.go",
+      "edits": [
+        {
+          "before": "\tTLS            bool   `proxy:\"tls,omitempty\"`",
+          "after": "\tTLS            bool   `proxy:\"tls,omitempty\"`\n\tSNI            string `proxy:\"sni,omitempty\"`"
+        },
+        {
+          "before": "\tif option.TLS {\n\t\tvar err error",
+          "after": "\tif option.TLS {\n\t\tserverName := option.Server\n\t\tif option.SNI != \"\" { serverName = option.SNI }\n\t\tvar err error"
+        },
+        {
+          "before": "ServerName:         option.Server,",
+          "after": "ServerName:         serverName,"
+        }
+      ]
+    }
+  ]
+}
