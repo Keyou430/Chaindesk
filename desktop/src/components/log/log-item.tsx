@@ -1,42 +1,56 @@
-import { styled, Box } from '@mui/material'
+import { alpha, Box, styled } from '@mui/material'
 import type { ReactNode } from 'react'
 
 import type { SearchState } from '@/components/base'
+import { MONO_FONT_FAMILY } from '@/pages/_theme'
 
 const Item = styled(Box)(({ theme: { palette, typography } }) => ({
-  padding: '8px 0',
-  margin: '0 12px',
-  lineHeight: 1.35,
+  padding: '8px 10px',
+  margin: '0 10px',
+  lineHeight: 1.4,
   borderBottom: `1px solid ${palette.divider}`,
-  fontSize: '0.875rem',
+  fontSize: '0.84rem',
   fontFamily: typography.fontFamily,
   userSelect: 'text',
   '& .time': {
     color: palette.text.secondary,
+    fontFamily: MONO_FONT_FAMILY,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.76rem',
   },
   '& .type': {
     display: 'inline-block',
     marginLeft: 8,
+    padding: '1px 6px',
     textAlign: 'center',
-    borderRadius: 2,
+    borderRadius: 4,
     textTransform: 'uppercase',
-    fontWeight: '600',
+    fontWeight: 700,
+    fontSize: '0.7rem',
+    fontFamily: MONO_FONT_FAMILY,
+    backgroundColor: alpha(palette.text.secondary, 0.12),
   },
   '& .type[data-type="error"], & .type[data-type="err"]': {
     color: palette.error.main,
+    backgroundColor: alpha(palette.error.main, 0.14),
   },
   '& .type[data-type="warning"], & .type[data-type="warn"]': {
     color: palette.warning.main,
+    backgroundColor: alpha(palette.warning.main, 0.14),
   },
   '& .type[data-type="info"], & .type[data-type="inf"]': {
     color: palette.info.main,
+    backgroundColor: alpha(palette.info.main, 0.14),
   },
   '& .data': {
     color: palette.text.primary,
     overflowWrap: 'anywhere',
+    fontFamily: MONO_FONT_FAMILY,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: '0.8rem',
   },
   '& .highlight': {
-    backgroundColor: palette.mode === 'dark' ? '#ffeb3b40' : '#ffeb3b90',
+    backgroundColor: palette.mode === 'dark' ? '#f5a52440' : '#f5a52460',
     borderRadius: 2,
     padding: '0 2px',
   },

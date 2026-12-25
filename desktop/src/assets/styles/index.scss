@@ -4,8 +4,8 @@
 
 body {
   margin: 0;
+  overflow: hidden;
   -webkit-font-smoothing: antialiased;
-
   user-select: none;
   -webkit-user-select: none;
   -moz-user-select: none;
@@ -13,42 +13,82 @@ body {
 }
 
 :root {
-  --primary-main: #5b5c9d;
-  --text-primary: #1f1f1f;
-  --selection-color: #f5f5f5;
-  --scroller-color: #8c8c8c;
-  --background-color: #f5f5f5;
-  --background-color-alpha: rgba(24, 103, 192, 0.1);
-  --border-radius: 8px;
+  --omni-canvas: #0b0e11;
+  --omni-surface-1: #12161c;
+  --omni-surface-2: #1a212b;
+  --omni-border: rgba(255, 255, 255, 0.08);
+  --omni-border-strong: rgba(255, 255, 255, 0.14);
+  --omni-accent-signal: #10d9a0;
+  --omni-accent-exit: #f5a524;
+  --omni-accent-xray: #8b7cf6;
+  --omni-accent-danger: #f25c66;
+  --omni-inner-highlight: rgba(255, 255, 255, 0.045);
+  --omni-mono-font: "JetBrains Mono", "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+  --primary-main: #10d9a0;
+  --text-primary: #eef2f6;
+  --selection-color: rgba(16, 217, 160, 0.24);
+  --scroller-color: rgba(139, 152, 168, 0.28);
+  --background-color: #0b0e11;
+  --background-color-alpha: rgba(16, 217, 160, 0.12);
+  --border-radius: 10px;
 }
 
 ::selection {
-  color: var(--selection-color);
-  background-color: var(--primary-main);
+  color: inherit;
+  background-color: var(--selection-color);
 }
 
 *::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
   background: transparent;
 }
 *::-webkit-scrollbar-thumb {
-  border-radius: 6px;
+  border-radius: 999px;
   background-color: var(--scroller-color);
 }
 *::-webkit-scrollbar-corner {
   background-color: transparent;
 }
 
-body {
-  overflow: hidden;
+.omni-mono {
+  font-family: var(--omni-mono-font) !important;
+  font-variant-numeric: tabular-nums;
 }
 
-// @media (prefers-color-scheme: dark) {
-//   :root {
-//     background-color: rgba(18, 18, 18, 1);
-//   }
-// }
+.omni-dot-grid {
+  background-image: radial-gradient(
+    rgba(139, 152, 168, 0.16) 1px,
+    transparent 1px
+  );
+  background-size: 18px 18px;
+}
+
+@keyframes omni-signal-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes omni-pulse-ring {
+  0%,
+  100% {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.18);
+  }
+}
+
+.omni-flow-line {
+  stroke-dasharray: 5 5;
+  animation: omni-signal-flow 1.15s linear infinite;
+}
 
 .user-none {
   user-select: none;
@@ -58,5 +98,5 @@ body {
 }
 
 [data-dnd-dragging] {
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32) !important;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45) !important;
 }

@@ -1,19 +1,17 @@
 import { Paper, ThemeProvider } from '@mui/material'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Outlet, useNavigate } from 'react-router'
 
 import { BaseErrorBoundary } from '@/components/base'
 import { LayoutSidebar } from '@/components/layout/layout-sidebar'
+import { LayoutTopbar } from '@/components/layout/layout-topbar'
 import { NoticeManager } from '@/components/layout/notice-manager'
 import { ServiceMigrationDialog } from '@/components/layout/service-migration-dialog'
 import { SysproxyPrivilegeDialog } from '@/components/layout/sysproxy-privilege-dialog'
-import {
-  WindowControls,
-  WindowResizeHandles,
-} from '@/components/layout/window-controller'
+import { WindowResizeHandles } from '@/components/layout/window-controller'
 import { useI18n } from '@/hooks/use-i18n'
 import { useVerge } from '@/hooks/use-verge'
 import { useWindowDecorations } from '@/hooks/use-window'
@@ -36,32 +34,17 @@ dayjs.extend(relativeTime)
 const OS = getSystem()
 
 const Layout = () => {
-  const mode = useThemeMode()
+  const mode = useThemeMode() ?? 'dark'
   const isDark = mode !== 'light'
   const { t } = useTranslation()
   const { theme } = useCustomTheme()
   const { verge } = useVerge()
   const { language } = verge ?? {}
-  const navCollapsed = verge?.collapse_navbar ?? false
+  const navCollapsed = verge?.collapse_navbar ?? true
   const { switchLanguage } = useI18n()
   const navigate = useNavigate()
   const themeReady = useMemo(() => Boolean(theme), [theme])
-  const windowControlsRef = useRef<any>(null)
   const { decorated } = useWindowDecorations()
-
-  const customTitlebar = useMemo(
-    () =>
-      decorated === false ? (
-        <div className="the_titlebar">
-          <div
-            className="the_titlebar-drag-region"
-            data-tauri-drag-region="true"
-          />
-          <WindowControls ref={windowControlsRef} />
-        </div>
-      ) : null,
-    [decorated],
-  )
 
   useLoadingOverlay(themeReady)
 
@@ -93,12 +76,12 @@ const Layout = () => {
         style={{
           width: '100vw',
           height: '100vh',
-          background: mode === 'light' ? '#fff' : '#181a1b',
+          background: mode === 'light' ? '#F3F4F0' : '#0B0E11',
           transition: 'background 0.2s',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          color: mode === 'light' ? '#333' : '#fff',
+          color: mode === 'light' ? '#11161D' : '#EEF2F6',
         }}
       ></div>
     )
@@ -106,24 +89,9 @@ const Layout = () => {
 
   return (
     <ThemeProvider theme={theme}>
-      {/* 左侧底部窗口控制按钮 */}
       <NoticeManager position={verge?.notice_position} />
       {OS !== 'windows' && <ServiceMigrationDialog />}
       {OS !== 'windows' && <SysproxyPrivilegeDialog />}
-      <div
-        style={{
-          animation: 'fadeIn 0.5s',
-          WebkitAnimation: 'fadeIn 0.5s',
-        }}
-      />
-      <style>
-        {`
-            @keyframes fadeIn {
-              from { opacity: 0; }
-              to { opacity: 1; }
-            }
-          `}
-      </style>
       <Paper
         square
         elevation={0}
@@ -144,7 +112,7 @@ const Layout = () => {
           }
         }}
         sx={[
-          ({ palette }) => ({ bgcolor: palette.background.paper }),
+          ({ palette }) => ({ bgcolor: palette.background.default }),
           OS === 'linux'
             ? {
                 borderRadius: '8px',
@@ -156,14 +124,14 @@ const Layout = () => {
       >
         {decorated === false && <WindowResizeHandles />}
 
-        {/* Custom titlebar - rendered only when decorated is false, memoized for performance */}
-        {customTitlebar}
-
         <div className="layout-content">
           <LayoutSidebar isDark={isDark} isCollapsed={navCollapsed} />
 
           <div className="layout-content__right">
-            <div className="the-bar"></div>
+            <LayoutTopbar
+              isCollapsed={navCollapsed}
+              showWindowControls={decorated === false}
+            />
             <div className="the-content">
               <BaseErrorBoundary>
                 <Outlet />

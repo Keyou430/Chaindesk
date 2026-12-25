@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="omni-bg" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#17202C"/>
+      <stop offset="100%" stop-color="#0B0E11"/>
+    </linearGradient>
+    <linearGradient id="omni-signal" x1="36" y1="56" x2="152" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22F3B8"/>
+      <stop offset="100%" stop-color="#0FA97E"/>
+    </linearGradient>
+    <linearGradient id="omni-xray" x1="220" y1="56" x2="104" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#A79BFF"/>
+      <stop offset="100%" stop-color="#6F5CE8"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#omni-bg)" stroke="#293548" stroke-width="8"/>
+  <path d="M98 62 50 128l48 66" fill="none" stroke="url(#omni-signal)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M158 62l48 66-48 66" fill="none" stroke="url(#omni-xray)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M84 128h30M142 128h30" fill="none" stroke="#8B98A8" stroke-width="10" stroke-linecap="round" opacity="0.65"/>
+  <polygon points="128,104 152,128 128,152 104,128" fill="#F5A524"/>
+  <circle cx="128" cy="128" r="8" fill="#0B0E11"/>
+</svg>

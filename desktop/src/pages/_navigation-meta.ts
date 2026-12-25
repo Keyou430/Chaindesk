@@ -1,5 +1,13 @@
 export const navigationItems = {
   home: { label: 'layout.components.navigation.tabs.home', path: '/' },
+  shield: {
+    label: 'layout.components.navigation.tabs.unlock',
+    path: '/shield',
+  },
+  lab: {
+    label: 'layout.components.navigation.tabs.rules',
+    path: '/lab',
+  },
   proxies: {
     label: 'layout.components.navigation.tabs.proxies',
     path: '/proxies',

@@ -3,6 +3,8 @@ import ForkRightOutlinedIcon from '@mui/icons-material/ForkRightOutlined'
 import HomeOutlinedIcon from '@mui/icons-material/HomeOutlined'
 import LanguageOutlinedIcon from '@mui/icons-material/LanguageOutlined'
 import LockOpenOutlinedIcon from '@mui/icons-material/LockOpenOutlined'
+import RadarOutlinedIcon from '@mui/icons-material/RadarOutlined'
+import ScienceOutlinedIcon from '@mui/icons-material/ScienceOutlined'
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined'
 import SubjectOutlinedIcon from '@mui/icons-material/SubjectOutlined'
 import WifiOutlinedIcon from '@mui/icons-material/WifiOutlined'
@@ -22,6 +24,8 @@ import { navigationItems } from './_navigation-meta'
 import ConnectionsPage from './connections'
 import HomePage from './home'
 import LogsPage from './logs'
+import OmniCoreLabPage from './omni-lab'
+import OmniShieldLivePage from './omni-shield'
 import OmniStudioPage from './omni-studio'
 import PortableSettingsPage from './portable-settings'
 import ProfilePage from './profiles'
@@ -45,6 +49,20 @@ export const navItems: NavigationItem[] = [
     icon: [<HomeOutlinedIcon key="mui" />, <HomeSvg key="svg" />],
     Component: isPortable ? OmniStudioPage : HomePage,
   },
+  ...(isPortable
+    ? [
+        {
+          ...navigationItems.shield,
+          icon: [<RadarOutlinedIcon key="mui" />, <UnlockSvg key="svg" />],
+          Component: OmniShieldLivePage,
+        },
+        {
+          ...navigationItems.lab,
+          icon: [<ScienceOutlinedIcon key="mui" />, <RulesSvg key="svg" />],
+          Component: OmniCoreLabPage,
+        },
+      ]
+    : []),
   {
     ...navigationItems.proxies,
     icon: [<WifiOutlinedIcon key="mui" />, <ProxiesSvg key="svg" />],

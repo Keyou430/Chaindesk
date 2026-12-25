@@ -91,11 +91,19 @@ pub(crate) fn start_background_guardian() {
                 continue;
             }
             let trigger = if woke { "power_resume" } else { "interface_change" };
-            // Allow Windows Wi-Fi / DHCP / NCSI 1.5s to settle before probing and flushing DNS.
-            tokio::time::sleep(Duration::from_millis(1500)).await;
+            // Allow Windows Wi-Fi / DHCP / NCSI 2.5s to settle before probing and flushing DNS.
+            tokio::time::sleep(Duration::from_millis(2500)).await;
             let _ = RESUME_SIGNAL.swap(false, Ordering::AcqRel);
             if let Some(ref w) = net_watch {
                 let _ = w.take_changed();
+            }
+            if !woke && omni_session::is_own_network_mutation_recent() {
+                logging!(
+                    debug,
+                    Type::Core,
+                    "忽略自身隧道/代理变更引发的 Windows interface_change 事件"
+                );
+                continue;
             }
             if let Err(err) = omni_session::heal_active_session_on_network_or_wake(trigger).await {
                 logging!(warn, Type::Core, "Windows 唤醒/切网自动自愈未完成 ({trigger}): {err:#}");

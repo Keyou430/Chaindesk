@@ -1,5 +1,12 @@
 # OmniProxy — 全能双核融合代理客户端（Desktop & Android / Android TV）
 
+## 下载安装
+
+- [Windows x64 便携版 2.5.10（ZIP）](https://github.com/Keyou430/Chaindesk/releases/download/android-v0.1.0-dev.2/OmniProxy-2.5.10-windows-x64-portable.zip) · 完整解压到本机固定磁盘上可写的 NTFS 目录，运行 `OmniProxy.exe`。升级前请退出旧版并备份 `data` 目录。
+- [Android 8.0 及以上 ARM64 开发版 0.1.0-dev.2（APK）](https://github.com/Keyou430/Chaindesk/releases/download/android-v0.1.0-dev.2/OmniProxy-0.1.0-dev.2-arm64-v8a-debug.apk) · 版本号 13，使用调试证书签名，可覆盖安装同签名的开发版 12。
+
+[查看两个平台的发布说明、校验文件及对应源码](https://github.com/Keyou430/Chaindesk/releases/tag/android-v0.1.0-dev.2)
+
 `OmniProxy` 是融合 **Clash Verge Rev（Mihomo `v1.19.33` 规则路由与策略组生态）**、**v2rayNG（Xray-core `v26.11.9` 顶级抗审查传输 + `hev-socks5-tunnel v2.20.0` 原生双 TUN 栈 + Android 系统级能力）** 以及 **代数隔离会话、预检放行与防泄漏状态机** 的全平台代理工程。
 
 ## 核心架构与目录结构
@@ -23,8 +30,12 @@
 - Windows Simple 与 Pro 共用运行内核，通过已提交配置的身份判断当前归属；成功切换或断开会撤销旧会话的恢复资格，切换失败则恢复并复检原配置。
 - 系统代理开关有独立的意图版本，回滚和网络恢复不会用旧连接参数覆盖操作期间的新选择。记录意图不会授予未验证链路系统代理权限。
 - Pro 状态由共享 store 管理，窗口可见时每 2 秒刷新，重新聚焦时立即读取；过期轮询和命令响应不能覆盖新状态。
+- 网络自愈的两次预探测及等待共用连接取消信号和 40 秒总截止时间；超时或取消会释放操作锁，不再继续重建。
+- 工作台连接快照包含出口密码、出口 IP 基准、Fragment 参数及 Merge/JS；单独修改这些字段也能应用或撤销。密码和完整快照只保留在内存，不写入浏览器偏好存储。
+- 环境体检保留有效 IP 来源数量；仅有一个来源时显示“尚未完成多源核验”，两份有效结果一致后才判定通过。
+- 发布工作流先下载固定 Go 模块并应用 `core/patches/android-a0.json`，通过 `GOFLAGS` 将同一绝对路径补丁模块配置用于后续测试、vet 和交叉构建。
 
-回归结果与验证边界见[连接集成记录](docs/superpowers/plans/2026-12-02-chain-session-integration.md)。现有发行包及真机验收记录早于本轮修改，不能替代新源码的设备验收。
+连接逻辑的历史回归结果见[连接集成记录](docs/superpowers/plans/2026-12-02-chain-session-integration.md)。各版本的验证范围见对应发布说明。
 
 ## 一键构建、验证与合规打包脚本
 

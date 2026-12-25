@@ -520,6 +520,21 @@ pub(super) async fn restore() -> Result<()> {
     .context("system proxy restore task failed")?
 }
 
+/// Explicitly clears any stale/external Windows LAN system proxy settings and resets the local conflict flag.
+/// Called only on explicit user action ("一键关闭冲突代理并接管").
+pub(crate) fn force_clear_external_system_proxy() -> Result<bool> {
+    let _operation = OPERATION.lock();
+    let _file = lock_journal()?;
+    let manual_enabled = Sysproxy::get_system_proxy().is_ok_and(|p| p.enable);
+    let auto_enabled = Autoproxy::get_auto_proxy().is_ok_and(|p| p.enable);
+    let was_enabled = manual_enabled || auto_enabled;
+
+    write_lan(PROXY_TYPE_DIRECT, Some(("", "", "")))?;
+    CONFLICT.store(false, std::sync::atomic::Ordering::Release);
+    clear_journal()?;
+    Ok(was_enabled)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

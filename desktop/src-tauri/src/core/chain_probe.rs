@@ -10,8 +10,8 @@ pub(crate) fn client(port: u16) -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .no_proxy()
         .proxy(reqwest::Proxy::all(format!("http://127.0.0.1:{port}"))?)
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(8))
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()?)
 }
@@ -84,8 +84,26 @@ pub(crate) fn verify(observation: Option<&ProbeObservation>, expected: Option<&s
 
 pub(crate) async fn https(port: u16) -> Result<()> {
     let client = client(port)?;
+    let (reachable, retryable) = https_once(&client).await;
+    if reachable {
+        return Ok(());
+    }
+    if retryable {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let (retried_ok, _) = https_once(&client).await;
+        if retried_ok {
+            return Ok(());
+        }
+    }
+    Err(failure(
+        "CHAIN_PROBE_FAILED",
+        "The complete chain could not complete a verified HTTPS probe. Check the front, exit credentials and network.",
+    ))
+}
+
+async fn https_once(client: &reqwest::Client) -> (bool, bool) {
     let request = async |service, url| match client.get(url).send().await {
-        Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => true,
+        Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => (true, false),
         Ok(response) => {
             logging!(
                 warn,
@@ -93,16 +111,18 @@ pub(crate) async fn https(port: u16) -> Result<()> {
                 "{}",
                 serde_json::json!({"event":"HTTPS_PROBE_FAILED", "service":service, "code":"UNEXPECTED_HTTP_STATUS", "status":response.status().as_u16()})
             );
-            false
+            (false, false)
         }
         Err(error) => {
+            let code = request_failure_code(&error);
             logging!(
                 warn,
                 Type::Core,
                 "{}",
-                serde_json::json!({"event":"HTTPS_PROBE_FAILED", "service":service, "code":request_failure_code(&error)})
+                serde_json::json!({"event":"HTTPS_PROBE_FAILED", "service":service, "code":code})
             );
-            false
+            let retryable = matches!(code, "UNEXPECTED_EOF" | "TIMEOUT" | "CONNECTION_RESET");
+            (false, retryable)
         }
     };
     let result = futures::future::select(
@@ -110,17 +130,13 @@ pub(crate) async fn https(port: u16) -> Result<()> {
         Box::pin(request("cloudflare", "https://cp.cloudflare.com/generate_204")),
     )
     .await;
-    let reachable = match result {
-        futures::future::Either::Left((first, pending)) => first || pending.await,
-        futures::future::Either::Right((first, pending)) => first || pending.await,
-    };
-    if !reachable {
-        return Err(failure(
-            "CHAIN_PROBE_FAILED",
-            "The complete chain could not complete a verified HTTPS probe. Check the front, exit credentials and network.",
-        ));
+    match result {
+        futures::future::Either::Left(((true, _), _)) | futures::future::Either::Right(((true, _), _)) => (true, false),
+        futures::future::Either::Left(((_, r1), pending)) | futures::future::Either::Right(((_, r1), pending)) => {
+            let (ok2, r2) = pending.await;
+            (ok2, !ok2 && (r1 || r2))
+        }
     }
-    Ok(())
 }
 
 fn request_failure_code(error: &reqwest::Error) -> &'static str {

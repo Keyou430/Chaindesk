@@ -52,8 +52,9 @@ pub(crate) async fn precheck_candidate_unlock_sandbox(mut input: OmniCompileInpu
             xray_bin,
             plan.xray_hops(&input.hops)?,
             input.anti_dpi.as_ref(),
-            None,
+            crate::utils::dirs::app_resources_dir().ok(),
             input.anti_dpi.as_ref().and_then(|cfg| cfg.browser_dialer.clone()),
+            input.allow_insecure_tls,
         )
         .await?;
         input.bridge = Some(proc.bridge.clone());

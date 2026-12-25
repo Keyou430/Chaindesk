@@ -111,6 +111,21 @@ mod omni_e2e_tests {
         .map_err(|e| e.to_string())?;
         assert!(china_plan.mihomo_config.contains("GEOSITE,cn,DIRECT"));
 
+        let quic_plan = omni_compile_plan(
+            serde_json::from_value(serde_json::json!({
+                "topology": "single",
+                "hops": [imported.nodes[0]],
+                "preset": "chinaDirect",
+                "enableUdp": true,
+                "blockQuic": true
+            }))
+            .map_err(|e| e.to_string())?,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        assert!(quic_plan.mihomo_config.contains("DST-PORT,853,REJECT"));
+        assert!(quic_plan.mihomo_config.contains("AND,((NETWORK,UDP),(DST-PORT,443)),REJECT"));
+
         let staged_xray = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("resources")
             .join(if cfg!(windows) { "xray.exe" } else { "xray" });
@@ -138,7 +153,7 @@ mod omni_e2e_tests {
             partition.xray_hop_count = hops.len() + 1;
             assert!(partition.xray_hops(&hops).is_err());
             if staged_xray.is_file() {
-                omni_start_xray_coprocessor(staged_xray.to_string_lossy().into_owned(), prefix, None, None)
+                omni_start_xray_coprocessor(staged_xray.to_string_lossy().into_owned(), prefix, None, None, None)
                     .await
                     .map_err(|error| error.to_string())?;
                 omni_stop_xray_coprocessor().await.map_err(|error| error.to_string())?;
@@ -218,6 +233,7 @@ mod omni_e2e_tests {
                 }))
                 .ok(),
                 None,
+                None,
             )
             .await
             .map_err(|e| e.to_string())?;
@@ -235,5 +251,33 @@ mod omni_e2e_tests {
             let _uwp = omni_win_list_uwp_containers().await.map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod anti_leak_and_audit_tests {
+    #[test]
+    fn controlled_tun_and_fake_ip_invariants_hold() -> anyhow::Result<()> {
+        app_lib::selftest::verify_controlled_tun_and_dns()
+    }
+
+    #[test]
+    fn simple_chain_builder_pins_shared_anti_leak_and_ai_domains() -> anyhow::Result<()> {
+        app_lib::selftest::verify_simple_chain_builder_anti_leak()
+    }
+
+    #[test]
+    fn legacy_dns_config_detector_flags_leaks_and_passes_hardened_default() -> anyhow::Result<()> {
+        app_lib::selftest::verify_legacy_dns_detection_and_default_template()
+    }
+
+    #[test]
+    fn environment_audit_scoring_distinguishes_clean_and_leaking_states() -> anyhow::Result<()> {
+        app_lib::selftest::verify_environment_audit_scoring()
+    }
+
+    #[test]
+    fn auto_heal_cooldown_and_base_config_ipv6_disabled() -> anyhow::Result<()> {
+        app_lib::selftest::verify_auto_heal_cooldown_and_base_ipv6()
     }
 }

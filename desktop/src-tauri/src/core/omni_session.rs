@@ -5,7 +5,8 @@ use crate::{
         omni_enhance::apply_guarded_enhancement,
         omni_session_transaction::{ConnectionControl, SessionOperation, owns_runtime, run_transaction},
         omni_tun::{
-            TunPreparation, build_controlled_tun_mapping, cleanup_tun_journal, prepare_tun_or_fallback,
+            TunPreparation, apply_controlled_tun_with_hosts, cleanup_tun_journal,
+            collect_compile_upstream_domains, prepare_tun_or_fallback_with_hosts,
             set_controlled_tun_active,
         },
         omnicore_bridge::{OmniCompileInput, OmniCompileResult, OmniEnhanceOptions, invoke_cli_json},
@@ -17,13 +18,17 @@ use crate::{
 };
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
+use clash_verge_logging::{Type, logging};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Mapping;
 use std::{
     path::PathBuf,
-    sync::{Arc, LazyLock, OnceLock},
-    time::Duration,
+    sync::{
+        Arc, LazyLock, OnceLock,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -89,9 +94,72 @@ impl Default for OmniSessionStatus {
 
 static SESSION_STATUS: OnceLock<Mutex<OmniSessionStatus>> = OnceLock::new();
 static LAST_GOOD_SESSION: Mutex<Option<WorkingSession>> = Mutex::new(None);
+static LAST_OWN_NETWORK_MUTATION_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_HEAL_FAILURE_MS: AtomicU64 = AtomicU64::new(0);
+static CONSECUTIVE_HEAL_FAILURES: AtomicU32 = AtomicU32::new(0);
 static CONNECTION: LazyLock<ConnectionControl> = LazyLock::new(ConnectionControl::default);
 static PROXY_INTENT: LazyLock<ProxyIntentTracker> = LazyLock::new(ProxyIntentTracker::default);
-const CONNECTION_BUDGET: Duration = Duration::from_secs(30);
+const CONNECTION_BUDGET: Duration = Duration::from_secs(40);
+pub(crate) const OWN_NETWORK_MUTATION_COOLDOWN_MS: u64 = 15_000;
+
+pub(crate) fn compute_auto_heal_backoff_ms(consecutive_failures: u32) -> u64 {
+    match consecutive_failures {
+        0 => 0,
+        1 => 30_000,
+        2 => 120_000,
+        _ => 300_000,
+    }
+}
+
+pub(crate) fn is_auto_heal_backoff_active(now_ms: u64, last_failure_ms: u64, consecutive_failures: u32) -> bool {
+    let backoff = compute_auto_heal_backoff_ms(consecutive_failures);
+    backoff > 0 && last_failure_ms > 0 && now_ms.saturating_sub(last_failure_ms) < backoff
+}
+
+fn reset_auto_heal_backoff() {
+    CONSECUTIVE_HEAL_FAILURES.store(0, Ordering::Release);
+    LAST_HEAL_FAILURE_MS.store(0, Ordering::Release);
+}
+
+fn record_auto_heal_failure() {
+    let _ = CONSECUTIVE_HEAL_FAILURES.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some((n + 1).min(10)));
+    LAST_HEAL_FAILURE_MS.store(now_epoch_ms(), Ordering::Release);
+}
+
+pub(crate) fn is_system_proxy_conflict(error: &anyhow::Error) -> bool {
+    if error
+        .downcast_ref::<crate::config::chain::ChainFailure>()
+        .is_some_and(|failure| failure.code == "RESTORE_CONFLICT")
+    {
+        return true;
+    }
+    let message = format!("{error:#}");
+    message.contains("RESTORE_CONFLICT")
+        || message.contains("SYSTEM_PROXY_CONFLICT")
+        || message.contains("Another application changed the system proxy")
+        || message.contains("Another program")
+        || message.to_ascii_lowercase().contains("conflict")
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+pub(crate) fn record_own_network_mutation() {
+    LAST_OWN_NETWORK_MUTATION_MS.store(now_epoch_ms(), Ordering::Release);
+}
+
+pub(crate) fn is_within_own_network_mutation_cooldown(now_ms: u64, last_mutation_ms: u64) -> bool {
+    last_mutation_ms > 0 && now_ms.saturating_sub(last_mutation_ms) < OWN_NETWORK_MUTATION_COOLDOWN_MS
+}
+
+pub(crate) fn is_own_network_mutation_recent() -> bool {
+    let last_ms = LAST_OWN_NETWORK_MUTATION_MS.load(Ordering::Acquire);
+    is_within_own_network_mutation_cooldown(now_epoch_ms(), last_ms)
+}
 
 #[derive(Clone)]
 struct WorkingSession {
@@ -388,6 +456,7 @@ async fn connect_session_locked(
                 "OMNI_CONNECTION_TIMEOUT" => "OMNI_CONNECTION_TIMEOUT",
                 _ => "OMNI_CONNECT_FAILED",
             };
+            logging!(warn, Type::Core, "双核会话连接失败 ({code}): {:#}", failure.cause);
             if let Some(recovery) = failure.recovery {
                 operation.candidate.take();
                 let cleanup = tokio::time::timeout(Duration::from_secs(10), teardown_internal()).await;
@@ -398,6 +467,7 @@ async fn connect_session_locked(
                     Err(_) => "; cleanup timed out".to_owned(),
                 };
                 let detail = format!("{message}; previous session recovery failed: {recovery:#}{cleanup_detail}");
+                logging!(error, Type::Core, "双核会话回滚失败: {detail}");
                 set_status(OmniSessionStatus {
                     phase: "recovery_required".to_owned(),
                     error_code: Some("OMNI_RECOVERY_REQUIRED".to_owned()),
@@ -441,11 +511,12 @@ impl SessionOperation for ConnectionOperation {
                 locate_xray_binary()?,
                 plan.xray_hops(&compile.hops)?,
                 compile.anti_dpi.as_ref(),
-                None,
+                crate::utils::dirs::app_resources_dir().ok(),
                 compile
                     .anti_dpi
                     .as_ref()
                     .and_then(|config| config.browser_dialer.clone()),
+                compile.allow_insecure_tls,
             )
             .await?;
             compile.bridge = Some(process.bridge.clone());
@@ -472,6 +543,7 @@ impl SessionOperation for ConnectionOperation {
                     require_fixed_exit: compile.exit.is_some(),
                     allow_udp: compile.enable_udp,
                     allow_split_direct: compile.preset == "chinaDirect",
+                    allow_insecure_tls: compile.allow_insecure_tls,
                 },
             )
             .await?
@@ -486,7 +558,18 @@ impl SessionOperation for ConnectionOperation {
             #[cfg(windows)]
             {
                 let diagnostic = crate::core::chain_diagnostic::Diagnostic::start(mapping.clone()).await?;
-                probe_working(diagnostic.port, self.input.expected_ipv4.as_deref()).await?;
+                if let Err(err) = probe_working(diagnostic.port, self.input.expected_ipv4.as_deref()).await {
+                    if let Some(hint) = diagnostic.diagnose_failure_hint() {
+                        logging!(
+                            warn,
+                            Type::Core,
+                            "{}",
+                            serde_json::json!({"event":"CHAIN_DIAGNOSTIC_HINT", "code":hint.code, "hop":hint.hop})
+                        );
+                        return Err(crate::config::chain::failure(hint.code, hint.summary_zh));
+                    }
+                    return Err(err);
+                }
             }
         }
         self.candidate = Some(Candidate {
@@ -512,20 +595,26 @@ impl SessionOperation for ConnectionOperation {
             xray_bridge_port: candidate.bridge_port,
             ..OmniSessionStatus::default()
         });
+        let extra_hosts = collect_compile_upstream_domains(&self.input.compile);
+        #[cfg(windows)]
+        if self.input.enable_tun_mode && !crate::core::runstate::RUN_STATE.state().is_admin {
+            let _ = crate::core::omni_tun_service::refresh_service_ready().await;
+        }
         candidate.tun = Some(
             if self.input.enable_tun_mode && self.previous.as_ref().is_some_and(|previous| previous.tun_active) {
                 set_controlled_tun_active(true);
-                Arc::make_mut(&mut candidate.mapping).insert(
-                    "tun".into(),
-                    serde_yaml_ng::Value::Mapping(build_controlled_tun_mapping()),
-                );
+                apply_controlled_tun_with_hosts(Arc::make_mut(&mut candidate.mapping), &extra_hosts);
                 TunPreparation {
                     tun_enabled: true,
                     fallback_to_system_proxy: false,
                     fallback_reason: None,
                 }
             } else {
-                prepare_tun_or_fallback(Arc::make_mut(&mut candidate.mapping), self.input.enable_tun_mode)?
+                prepare_tun_or_fallback_with_hosts(
+                    Arc::make_mut(&mut candidate.mapping),
+                    self.input.enable_tun_mode,
+                    &extra_hosts,
+                )?
             },
         );
         apply_mapping(candidate.mapping.clone()).await
@@ -538,15 +627,23 @@ impl SessionOperation for ConnectionOperation {
         let tun = candidate.tun.as_ref().context("OMNI_TUN_PREPARATION_MISSING")?;
         if self.input.enable_system_proxy || tun.fallback_to_system_proxy {
             if let Err(error) = set_system_proxy_with_intent(true, self.proxy_intent).await {
-                let message = format!("{error:#}");
-                if message.contains("SYSTEM_PROXY_CONFLICT")
-                    || message.contains("Another program")
-                    || message.contains("conflict")
-                {
+                if is_system_proxy_conflict(&error) {
                     #[cfg(windows)]
-                    crate::config::chain::session::permit_proxy(false);
-                    candidate.detail =
-                        Some("检测到系统代理被其他程序占用，已验证的链路可通过独立本地端口使用".to_owned());
+                    {
+                        crate::config::chain::session::permit_proxy(false);
+                        let _ = crate::core::portable_proxy::keep_current();
+                    }
+                    logging!(
+                        warn,
+                        Type::Core,
+                        "系统代理被其他程序占用，保留已验证链路并降级为本地端口{}模式: {error:#}",
+                        if tun.tun_enabled { "/TUN " } else { "" }
+                    );
+                    candidate.detail = Some(if tun.tun_enabled {
+                        "检测到系统代理被其他程序占用，已保留受控 TUN 隧道并可通过独立本地端口使用".to_owned()
+                    } else {
+                        "检测到系统代理被其他程序占用，已验证的链路可通过独立本地端口使用".to_owned()
+                    });
                 } else {
                     return Err(error);
                 }
@@ -593,7 +690,11 @@ impl SessionOperation for ConnectionOperation {
         });
         PROXY_INTENT.commit_if_unchanged(self.proxy_intent, candidate.system_proxy_enabled);
         crate::config::chain::session::inputs_changed();
+        #[cfg(windows)]
+        let _ = crate::core::win_optimize::flush_windows_dns_cache();
+        reset_auto_heal_backoff();
         set_status(status);
+        record_own_network_mutation();
         Ok(())
     }
 
@@ -603,7 +704,22 @@ impl SessionOperation for ConnectionOperation {
                 set_controlled_tun_active(previous.tun_active);
                 apply_mapping(previous.mapping.clone()).await?;
                 let observed = probe_working(MixedPort::effective().await, previous.expected_ipv4.as_deref()).await?;
-                set_system_proxy_with_intent(previous.system_proxy_enabled, self.proxy_intent).await?;
+                if let Err(error) = set_system_proxy_with_intent(previous.system_proxy_enabled, self.proxy_intent).await {
+                    if is_system_proxy_conflict(&error) {
+                        #[cfg(windows)]
+                        {
+                            crate::config::chain::session::permit_proxy(false);
+                            let _ = crate::core::portable_proxy::keep_current();
+                        }
+                        logging!(
+                            warn,
+                            Type::Core,
+                            "会话回滚时检测到外部程序已接管系统代理，保留其代理设置并继续恢复本地内核: {error:#}"
+                        );
+                    } else {
+                        return Err(error);
+                    }
+                }
                 if !previous.tun_active {
                     cleanup_tun_journal()?;
                 }
@@ -643,8 +759,11 @@ async fn apply_mapping(mapping: Arc<Mapping>) -> Result<()> {
     let _configuration = Config::lock_config_write().await;
     #[cfg(windows)]
     let outcome = {
+        record_own_network_mutation();
         store::set_active(Some(mapping.clone()));
-        CoreManager::global().update_config_forced().await?
+        let res = CoreManager::global().update_config_forced().await?;
+        record_own_network_mutation();
+        res
     };
     #[cfg(not(windows))]
     let outcome = CoreManager::global()
@@ -714,6 +833,28 @@ pub(crate) async fn heal_active_session_on_network_or_wake(trigger: &str) -> Res
     if LAST_GOOD_SESSION.lock().is_none() {
         return Ok(false);
     }
+    if trigger == "interface_change" && is_own_network_mutation_recent() {
+        logging!(
+            debug,
+            Type::Core,
+            "Windows 网络事件 (interface_change) 处于自建隧道冷却窗口内，跳过自愈重建"
+        );
+        return Ok(false);
+    }
+    if trigger == "interface_change"
+        && is_auto_heal_backoff_active(
+            now_epoch_ms(),
+            LAST_HEAL_FAILURE_MS.load(Ordering::Acquire),
+            CONSECUTIVE_HEAL_FAILURES.load(Ordering::Acquire),
+        )
+    {
+        logging!(
+            debug,
+            Type::Core,
+            "Windows 网络事件 (interface_change) 处于自愈失败退避窗口内，跳过本轮重建"
+        );
+        return Ok(false);
+    }
     let deadline = Instant::now() + CONNECTION_BUDGET;
     let Ok(attempt) = CONNECTION.begin() else {
         return Ok(false);
@@ -728,6 +869,16 @@ pub(crate) async fn heal_active_session_on_network_or_wake(trigger: &str) -> Res
         return Ok(false);
     };
     let _ = crate::core::win_optimize::flush_windows_dns_cache();
+    let current_port = MixedPort::effective().await;
+    if attempt.check_working_path(deadline, || chain_probe::https(current_port)).await? {
+        reset_auto_heal_backoff();
+        logging!(
+            info,
+            Type::Core,
+            "Windows 网络事件 ({trigger})：当前链式隧道仍健康，仅刷新系统 DNS，跳过重建"
+        );
+        return Ok(false);
+    }
     let mut status = status_slot().lock().clone();
     status.phase = "degraded".to_owned();
     set_status(status);
@@ -738,13 +889,38 @@ pub(crate) async fn heal_active_session_on_network_or_wake(trigger: &str) -> Res
         .unwrap_or(Config::verge().await.latest_arc().enable_system_proxy.unwrap_or(false));
     input.enable_tun_mode = previous.status.tun_active;
     input.skip_online_probe = false;
-    connect_session_locked(input, &attempt.token, deadline).await?;
-    crate::core::win_optimize::record_auto_heal_event(trigger);
-    Ok(true)
+    match connect_session_locked(input, &attempt.token, deadline).await {
+        Ok(_) => {
+            reset_auto_heal_backoff();
+            crate::core::win_optimize::record_auto_heal_event(trigger);
+            Ok(true)
+        }
+        Err(err) => {
+            record_auto_heal_failure();
+            Err(err)
+        }
+    }
 }
 
 async fn teardown_internal() -> Result<()> {
-    let proxy = set_system_proxy(false).await;
+    record_own_network_mutation();
+    let proxy = match set_system_proxy(false).await {
+        Ok(()) => Ok(()),
+        Err(error) if is_system_proxy_conflict(&error) => {
+            #[cfg(windows)]
+            {
+                crate::config::chain::session::permit_proxy(false);
+                let _ = crate::core::portable_proxy::keep_current();
+            }
+            logging!(
+                warn,
+                Type::Core,
+                "会话断开时检测到外部程序已修改系统代理，保留外部代理设置并清理本地冲突账本: {error:#}"
+            );
+            Ok(())
+        }
+        Err(error) => Err(error),
+    };
     let core = CoreManager::global().stop_core().await;
     let xray = stop_global_coprocessor().await;
     let tun = cleanup_tun_journal();
@@ -755,6 +931,7 @@ async fn teardown_internal() -> Result<()> {
         let _ = crate::core::win_optimize::flush_windows_dns_cache();
         result
     };
+    record_own_network_mutation();
     let mut errors = Vec::new();
     for (stage, result) in [
         ("proxy", proxy),

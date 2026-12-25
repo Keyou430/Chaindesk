@@ -306,12 +306,14 @@ export const commands = {
       browserDialer?: string | null
     } | null,
     browserDialerAddr: string | null,
+    allowInsecureTls: boolean | null,
   ) =>
     __TAURI_INVOKE<OmniBridgeCredentials>('omni_start_xray_coprocessor', {
       xrayBinaryPath,
       hops,
       antiDpi,
       browserDialerAddr,
+      allowInsecureTls,
     }),
   omniStopXrayCoprocessor: () =>
     __TAURI_INVOKE<null>('omni_stop_xray_coprocessor'),
@@ -327,10 +329,15 @@ export const commands = {
       url,
       flattenProviders,
     }),
-  omniBatchPing: (nodes: OmniNode_Deserialize[], targetUrl: string | null) =>
+  omniBatchPing: (
+    nodes: OmniNode_Deserialize[],
+    targetUrl: string | null,
+    allowInsecureTls: boolean | null,
+  ) =>
     __TAURI_INVOKE<OmniNodeDelayResult[]>('omni_batch_ping', {
       nodes,
       targetUrl,
+      allowInsecureTls,
     }),
   omniEncodeQrPng: (text: string) =>
     __TAURI_INVOKE<string>('omni_encode_qr_png', { text }),
@@ -353,9 +360,27 @@ export const commands = {
       'omni_precheck_candidate_unlock',
       { input },
     ),
+  omniAuditEnvironment: (socksAddr: string | null) =>
+    __TAURI_INVOKE<OmniEnvironmentAuditReport>('omni_audit_environment', {
+      socksAddr,
+    }),
+  omniRepairLegacyDnsConfig: () =>
+    __TAURI_INVOKE<boolean>('omni_repair_legacy_dns_config'),
   omniWinGetOptimizationStatus: () =>
     __TAURI_INVOKE<OmniWindowsOptimizationStatus>(
       'omni_win_get_optimization_status',
+    ),
+  omniWinGetTunServiceStatus: () =>
+    __TAURI_INVOKE<OmniTunServiceStatus>('omni_win_get_tun_service_status'),
+  omniWinInstallTunService: () =>
+    __TAURI_INVOKE<OmniTunServiceStatus>('omni_win_install_tun_service'),
+  omniWinUninstallTunService: () =>
+    __TAURI_INVOKE<OmniTunServiceStatus>('omni_win_uninstall_tun_service'),
+  omniWinDetectProxyConflicts: () =>
+    __TAURI_INVOKE<OmniProxyConflictReport>('omni_win_detect_proxy_conflicts'),
+  omniWinTakeoverProxyConflicts: () =>
+    __TAURI_INVOKE<OmniProxyTakeoverResult>(
+      'omni_win_takeover_proxy_conflicts',
     ),
   omniWinFlushDns: () => __TAURI_INVOKE<boolean>('omni_win_flush_dns'),
   omniWinListUwpContainers: () =>
@@ -379,6 +404,10 @@ export const commands = {
     }),
   omniDeleteSavedExit: (id: string) =>
     __TAURI_INVOKE<OmniSavedExitVault>('omni_delete_saved_exit', { id }),
+  omniLoadStudioVault: () =>
+    __TAURI_INVOKE<OmniStudioVaultSnapshot_Serialize>('omni_load_studio_vault'),
+  omniSaveStudioVault: (snapshot: OmniStudioVaultSnapshot_Deserialize) =>
+    __TAURI_INVOKE<boolean>('omni_save_studio_vault', { snapshot }),
 }
 
 /* Types */
@@ -885,6 +914,13 @@ export type OmniAntiDpiConfig_Serialize = {
   browserDialer?: string | null
 }
 
+export type OmniAuditCheck = {
+  id: string
+  title: string
+  status: string
+  detail: string
+}
+
 export type OmniBridgeCredentials = {
   host: string
   port: number
@@ -906,6 +942,8 @@ export type OmniCompileInput_Deserialize = {
   bridge?: OmniBridgeCredentials | null
   preferXrayDirect?: boolean
   enableUdp?: boolean
+  blockQuic?: boolean
+  allowInsecureTls?: boolean
 }
 
 export type OmniCompileInput_Serialize = {
@@ -918,6 +956,8 @@ export type OmniCompileInput_Serialize = {
   bridge?: OmniBridgeCredentials | null
   preferXrayDirect: boolean
   enableUdp: boolean
+  blockQuic: boolean
+  allowInsecureTls: boolean
 }
 
 export type OmniCompileResult = {
@@ -958,11 +998,25 @@ export type OmniEnhanceOptions = {
   requireFixedExit: boolean
   allowUdp: boolean
   allowSplitDirect: boolean
+  allowInsecureTls?: boolean
 }
 
 export type OmniEnhanceResult = {
   enhancedJson: string
   logs: [string, string][]
+}
+
+export type OmniEnvironmentAuditReport = {
+  checkedAt: string
+  score: number
+  rating: string
+  proxyIpv4?: string | null
+  ipv6Exposed: boolean
+  tunActive: boolean
+  legacyDnsConfig: boolean
+  conflictingProxyProcesses: string[]
+  checks: OmniAuditCheck[]
+  summaryText: string
 }
 
 export type OmniExitEndpoint = {
@@ -1009,6 +1063,7 @@ export type OmniNode_Deserialize = {
   options: { [key in string]: JsonValue }
   rejection: string
   engineHint?: string | null
+  declaredInsecureTls?: boolean
 }
 
 export type OmniNode_Serialize = {
@@ -1020,6 +1075,7 @@ export type OmniNode_Serialize = {
   options: { [key in string]: JsonValue }
   rejection: string
   engineHint?: string | null
+  declaredInsecureTls: boolean
 }
 
 export type OmniPrecheckSandboxResult = {
@@ -1028,6 +1084,39 @@ export type OmniPrecheckSandboxResult = {
   consistentIpv4: boolean
   elapsedMs: number
   unlockResults: OmniUnlockResult[]
+}
+
+export type OmniProxyConflictItem = {
+  name: string
+  pid: number
+  /**  "gui" | "core" | "service" */
+  kind: string
+  holdingPort?: number | null
+  elevatedOnly: boolean
+}
+
+export type OmniProxyConflictReport = {
+  hasConflict: boolean
+  desiredPort: number
+  portHolderPid?: number | null
+  portHolderName?: string | null
+  portHolderWhitelisted: boolean
+  externalSystemProxyServer?: string | null
+  externalSystemProxyHijacking: boolean
+  conflictingProcesses: OmniProxyConflictItem[]
+  conflictingServices: string[]
+  needsServiceUpgrade: boolean
+  summary?: string | null
+}
+
+export type OmniProxyTakeoverResult = {
+  stoppedServices: string[]
+  killedProcesses: string[]
+  clearedSystemProxy: boolean
+  reclaimedDesiredPort: boolean
+  remainingConflicts: string[]
+  needsServiceUpgrade: boolean
+  message: string
 }
 
 export type OmniRemoteImportResult =
@@ -1112,6 +1201,30 @@ export type OmniSignedRuleUpdateResult = {
   installedDir: string
 }
 
+export type OmniStudioVaultSnapshot =
+  | OmniStudioVaultSnapshot_Serialize
+  | OmniStudioVaultSnapshot_Deserialize
+
+export type OmniStudioVaultSnapshot_Deserialize = {
+  profileName?: string
+  remoteUrl?: string
+  detectedFormat?: string | null
+  subMeta?: OmniSubscriptionMetadata | null
+  nodes?: OmniNode_Deserialize[]
+  selectedHops?: string[]
+  updatedAt?: string
+}
+
+export type OmniStudioVaultSnapshot_Serialize = {
+  profileName: string
+  remoteUrl: string
+  detectedFormat: string | null
+  subMeta: OmniSubscriptionMetadata | null
+  nodes: OmniNode_Serialize[]
+  selectedHops: string[]
+  updatedAt: string
+}
+
 export type OmniSubscriptionMetadata = {
   uploadBytes: number
   downloadBytes: number
@@ -1142,6 +1255,7 @@ export type OmniSyncPayload_Deserialize = {
   perAppMode?: string
   perAppPackages?: string[]
   enableUdp?: boolean
+  allowInsecureTls?: boolean
 }
 
 export type OmniSyncPayload_Serialize = {
@@ -1160,6 +1274,20 @@ export type OmniSyncPayload_Serialize = {
   perAppMode: string
   perAppPackages: string[]
   enableUdp: boolean
+  allowInsecureTls: boolean
+}
+
+export type OmniTunServiceStatus = {
+  supported: boolean
+  installed: boolean
+  running: boolean
+  coreRunning: boolean
+  corePid?: number | null
+  isAdmin: boolean
+  tunReady: boolean
+  version?: string | null
+  serviceExePath?: string | null
+  detail?: string | null
 }
 
 export type OmniUnlockResult = {

@@ -10,6 +10,7 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 $targets = @(
     @{ GOOS = 'windows'; GOARCH = 'amd64'; Ext = '.exe' },
+    @{ GOOS = 'windows'; GOARCH = 'amd64'; Ext = '.exe'; Command = 'omniproxy-service' },
     @{ GOOS = 'darwin';  GOARCH = 'amd64'; Ext = '' },
     @{ GOOS = 'darwin';  GOARCH = 'arm64'; Ext = '' },
     @{ GOOS = 'linux';   GOARCH = 'amd64'; Ext = '' },
@@ -19,13 +20,14 @@ $targets = @(
 try {
     $sums = New-Object System.Collections.Generic.List[string]
     foreach ($t in $targets) {
-        $name = "omnicore-cli-$($t.GOOS)-$($t.GOARCH)$($t.Ext)"
+        $command = if ($t.Command) { $t.Command } else { 'omnicore-cli' }
+        $name = "$command-$($t.GOOS)-$($t.GOARCH)$($t.Ext)"
         $dest = Join-Path $outDir $name
         Write-Host "=== Cross-compiling $name (CGO_ENABLED=0) ==="
         $env:CGO_ENABLED = '0'
         $env:GOOS = $t.GOOS
         $env:GOARCH = $t.GOARCH
-        & $GoExe -C (Join-Path $OmniRoot 'core') build -modfile $moduleFile -mod=readonly -trimpath -ldflags "-s -w" -o $dest ./cmd/omnicore-cli
+        & $GoExe -C (Join-Path $OmniRoot 'core') build -modfile $moduleFile -mod=readonly -trimpath -ldflags "-s -w" -o $dest "./cmd/$command"
         if ($LASTEXITCODE -ne 0) {
             throw "Cross-compilation failed for $($t.GOOS)/$($t.GOARCH)"
         }

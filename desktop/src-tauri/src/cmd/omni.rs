@@ -1,12 +1,14 @@
 use super::{CmdResult, WithErrorCode as _};
 use crate::core::{
+    omni_audit::{OmniEnvironmentAuditReport, run_environment_audit},
     omni_enhance::apply_guarded_enhancement,
     omni_precheck::{OmniPrecheckSandboxResult, precheck_candidate_unlock_sandbox},
     omni_session::{OmniConnectSessionInput, OmniSessionStatus, cancel_connection, connect_session, disconnect_session, get_session_status},
     omnicore_bridge::{
         OmniAntiDpiConfig, OmniBridgeCredentials, OmniCompileInput, OmniCompileResult, OmniEnhanceOptions,
-        OmniEnhanceResult, OmniImportResult, OmniNode, OmniNodeDelayResult, OmniRemoteImportResult, OmniSyncPayload,
-        OmniUnlockResult, invoke_cli_json, invoke_cli_raw,
+        OmniEnhanceResult, OmniImportResult, OmniNode, OmniNodeDelayResult, OmniRemoteImportResult,
+        OmniSubscriptionMetadata, OmniSyncPayload, OmniUnlockResult, invoke_cli_json, invoke_cli_json_with_budget,
+        invoke_cli_raw,
     },
     win_optimize::{
         OmniUwpContainer, OmniWindowsOptimizationStatus, flush_windows_dns_cache, get_windows_optimization_status,
@@ -87,9 +89,30 @@ struct OkEnvelope {
 #[tauri::command]
 #[specta::specta]
 pub async fn omni_import_universal(raw_content: String) -> CmdResult<OmniImportResult> {
-    invoke_cli_raw::<OmniImportResult>("import", raw_content.as_bytes())
-        .await
-        .with_error_code("OMNI_IMPORT_FAILED")
+    let raw_len = raw_content.len();
+    match invoke_cli_raw::<OmniImportResult>("import", raw_content.as_bytes()).await {
+        Ok(res) => {
+            clash_verge_logging::logging!(
+                info,
+                clash_verge_logging::Type::Cmd,
+                "[OmniImport] 通用订阅解析成功: format={} nodes={} bytes={}",
+                res.format.as_deref().unwrap_or("-"),
+                res.nodes.len(),
+                raw_len
+            );
+            Ok(res)
+        }
+        Err(err) => {
+            clash_verge_logging::logging!(
+                warn,
+                clash_verge_logging::Type::Cmd,
+                "[OmniImport] 通用订阅解析失败 (bytes={}): {:#}",
+                raw_len,
+                err
+            );
+            Err(err).with_error_code("OMNI_IMPORT_FAILED")
+        }
+    }
 }
 
 #[tauri::command]
@@ -183,6 +206,7 @@ pub async fn omni_start_xray_coprocessor(
     hops: Vec<OmniNode>,
     anti_dpi: Option<OmniAntiDpiConfig>,
     browser_dialer_addr: Option<String>,
+    allow_insecure_tls: Option<bool>,
 ) -> CmdResult<OmniBridgeCredentials> {
     start_global_coprocessor(
         PathBuf::from(xray_binary_path),
@@ -190,6 +214,7 @@ pub async fn omni_start_xray_coprocessor(
         anti_dpi.as_ref(),
         None,
         browser_dialer_addr,
+        allow_insecure_tls.unwrap_or(false),
     )
     .await
     .with_error_code("OMNI_XRAY_START_FAILED")
@@ -206,17 +231,62 @@ pub async fn omni_stop_xray_coprocessor() -> CmdResult<()> {
 #[tauri::command]
 #[specta::specta]
 pub async fn omni_connect_session(input: OmniConnectSessionInput) -> CmdResult<OmniSessionStatus> {
-    connect_session(input)
-        .await
-        .with_error_code("OMNI_SESSION_CONNECT_FAILED")
+    let topology = input.compile.topology.clone();
+    let hop_count = input.compile.hops.len();
+    let want_tun = input.enable_tun_mode;
+    match connect_session(input).await {
+        Ok(status) => {
+            clash_verge_logging::logging!(
+                info,
+                clash_verge_logging::Type::Cmd,
+                "[OmniSession] 会话连接成功: phase={} topology={} hops={} tun={} (req={}) mode={}",
+                status.phase,
+                topology,
+                hop_count,
+                status.tun_active,
+                want_tun,
+                status.engine_mode.as_deref().unwrap_or("-")
+            );
+            Ok(status)
+        }
+        Err(err) => {
+            clash_verge_logging::logging!(
+                warn,
+                clash_verge_logging::Type::Cmd,
+                "[OmniSession] 会话连接失败 (topology={} hops={} tun={}): {:#}",
+                topology,
+                hop_count,
+                want_tun,
+                err
+            );
+            Err(err).with_error_code("OMNI_SESSION_CONNECT_FAILED")
+        }
+    }
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn omni_disconnect_session() -> CmdResult<OmniSessionStatus> {
-    disconnect_session()
-        .await
-        .with_error_code("OMNI_SESSION_DISCONNECT_FAILED")
+    match disconnect_session().await {
+        Ok(status) => {
+            clash_verge_logging::logging!(
+                info,
+                clash_verge_logging::Type::Cmd,
+                "[OmniSession] 会话已断开: phase={}",
+                status.phase
+            );
+            Ok(status)
+        }
+        Err(err) => {
+            clash_verge_logging::logging!(
+                warn,
+                clash_verge_logging::Type::Cmd,
+                "[OmniSession] 会话断开失败: {:#}",
+                err
+            );
+            Err(err).with_error_code("OMNI_SESSION_DISCONNECT_FAILED")
+        }
+    }
 }
 
 #[tauri::command]
@@ -293,9 +363,53 @@ async fn candidate_local_proxies() -> Vec<String> {
     candidates
 }
 
+fn is_token_like_segment(seg: &str) -> bool {
+    seg.len() >= 16
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && seg.bytes().any(|b| b.is_ascii_digit())
+}
+
+fn redact_url_for_log(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(mut parsed) = reqwest::Url::parse(trimmed) {
+        let had_query = parsed.query().is_some();
+        let had_fragment = parsed.fragment().is_some();
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            let _ = parsed.set_username("***");
+            let _ = parsed.set_password(None);
+        }
+        let redacted_path = parsed
+            .path()
+            .split('/')
+            .map(|seg| if is_token_like_segment(seg) { "***" } else { seg })
+            .collect::<Vec<_>>()
+            .join("/");
+        parsed.set_path(&redacted_path);
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        let mut out = parsed.to_string();
+        if had_query {
+            out.push_str("?***");
+        }
+        if had_fragment {
+            out.push_str("#***");
+        }
+        return out;
+    }
+    let no_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    if let Some((base, _)) = no_frag.split_once('?') {
+        format!("{base}?***")
+    } else {
+        no_frag.to_owned()
+    }
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn omni_import_remote_url(url: String, flatten_providers: bool) -> CmdResult<OmniRemoteImportResult> {
+    let safe_url = redact_url_for_log(&url);
     match invoke_cli_json::<_, OmniRemoteImportResult>(
         "import-remote",
         &RemoteImportReq {
@@ -306,10 +420,29 @@ pub async fn omni_import_remote_url(url: String, flatten_providers: bool) -> Cmd
     )
     .await
     {
-        Ok(res) => Ok(res),
+        Ok(res) => {
+            clash_verge_logging::logging!(
+                info,
+                clash_verge_logging::Type::Cmd,
+                "[OmniImport] 直连导入远程订阅成功: url={} format={} nodes={} flattened={}",
+                safe_url,
+                res.format.as_deref().unwrap_or("-"),
+                res.nodes.len(),
+                res.flattened_providers
+            );
+            Ok(res)
+        }
         Err(direct_err) => {
+            clash_verge_logging::logging!(
+                warn,
+                clash_verge_logging::Type::Cmd,
+                "[OmniImport] 直连拉取远程订阅失败: url={} err={:#}",
+                safe_url,
+                direct_err
+            );
+            let mut retry_errors = Vec::new();
             for proxy in candidate_local_proxies().await {
-                if let Ok(res) = invoke_cli_json::<_, OmniRemoteImportResult>(
+                match invoke_cli_json::<_, OmniRemoteImportResult>(
                     "import-remote",
                     &RemoteImportReq {
                         url: url.clone(),
@@ -319,18 +452,43 @@ pub async fn omni_import_remote_url(url: String, flatten_providers: bool) -> Cmd
                 )
                 .await
                 {
-                    clash_verge_logging::logging!(
-                        info,
-                        clash_verge_logging::Type::Cmd,
-                        "[OmniImport] 直连拉取失败后已自动通过本地代理 {} 成功导入远程订阅",
-                        proxy
-                    );
-                    return Ok(res);
+                    Ok(res) => {
+                        clash_verge_logging::logging!(
+                            info,
+                            clash_verge_logging::Type::Cmd,
+                            "[OmniImport] 直连拉取失败后已自动通过本地代理 {} 成功导入远程订阅: url={} nodes={}",
+                            proxy,
+                            safe_url,
+                            res.nodes.len()
+                        );
+                        return Ok(res);
+                    }
+                    Err(proxy_err) => {
+                        retry_errors.push(format!("{proxy} -> {proxy_err:#}"));
+                    }
                 }
             }
+            clash_verge_logging::logging!(
+                error,
+                clash_verge_logging::Type::Cmd,
+                "[OmniImport] 远程订阅导入最终失败: url={} direct={:#} retries=[{}]",
+                safe_url,
+                direct_err,
+                retry_errors.join("; ")
+            );
             Err(direct_err).with_error_code("OMNI_REMOTE_IMPORT_FAILED")
         }
     }
+}
+
+const BATCH_CONCURRENCY: usize = 8;
+const NODE_TIMEOUT_MS: u64 = 5_000;
+
+fn batch_ping_budget(node_count: usize) -> std::time::Duration {
+    // 对齐 Go 的 ComputeBatchPingBudget。传输余量由桥接层统一追加。
+    let waves = node_count.div_ceil(BATCH_CONCURRENCY) as u64;
+    let millis = waves.saturating_mul(NODE_TIMEOUT_MS).saturating_add(5_000);
+    std::time::Duration::from_millis(millis.clamp(25_000, 90_000))
 }
 
 #[derive(Serialize)]
@@ -339,8 +497,9 @@ struct BatchPingReq {
     nodes: Vec<OmniNode>,
     #[serde(skip_serializing_if = "Option::is_none")]
     target_url: Option<String>,
-    concurrency: i32,
-    timeout_ms: i32,
+    concurrency: usize,
+    timeout_ms: u64,
+    allow_insecure_tls: bool,
 }
 
 #[derive(Deserialize)]
@@ -353,15 +512,19 @@ struct BatchPingResp {
 pub async fn omni_batch_ping(
     nodes: Vec<OmniNode>,
     target_url: Option<String>,
+    allow_insecure_tls: Option<bool>,
 ) -> CmdResult<Vec<OmniNodeDelayResult>> {
-    let resp: BatchPingResp = invoke_cli_json(
+    let budget = batch_ping_budget(nodes.len());
+    let resp: BatchPingResp = invoke_cli_json_with_budget(
         "batch-ping",
         &BatchPingReq {
             nodes,
             target_url,
-            concurrency: 8,
-            timeout_ms: 5_000,
+            concurrency: BATCH_CONCURRENCY,
+            timeout_ms: NODE_TIMEOUT_MS,
+            allow_insecure_tls: allow_insecure_tls.unwrap_or(false),
         },
+        budget,
     )
     .await
     .with_error_code("OMNI_BATCH_PING_FAILED")?;
@@ -440,6 +603,22 @@ pub async fn omni_precheck_candidate_unlock(input: OmniCompileInput) -> CmdResul
     precheck_candidate_unlock_sandbox(input)
         .await
         .with_error_code("OMNI_SANDBOX_PRECHECK_FAILED")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn omni_audit_environment(socks_addr: Option<String>) -> CmdResult<OmniEnvironmentAuditReport> {
+    run_environment_audit(socks_addr)
+        .await
+        .with_error_code("OMNI_ENVIRONMENT_AUDIT_FAILED")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn omni_repair_legacy_dns_config() -> CmdResult<bool> {
+    crate::utils::init::repair_legacy_dns_config()
+        .await
+        .with_error_code("OMNI_DNS_REPAIR_FAILED")
 }
 
 #[tauri::command]
@@ -687,9 +866,196 @@ pub async fn omni_delete_saved_exit(id: String) -> CmdResult<OmniSavedExitVault>
     .with_error_code("OMNI_EXIT_VAULT_DELETE_FAILED")
 }
 
+const STUDIO_VAULT_FILE: &str = "omni-studio-vault.bin";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OmniStudioVaultSnapshot {
+    #[serde(default)]
+    pub profile_name: String,
+    #[serde(default)]
+    pub remote_url: String,
+    #[serde(default)]
+    pub detected_format: Option<String>,
+    #[serde(default)]
+    pub sub_meta: Option<OmniSubscriptionMetadata>,
+    #[serde(default)]
+    pub nodes: Vec<OmniNode>,
+    #[serde(default)]
+    pub selected_hops: Vec<String>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+fn studio_vault_path() -> anyhow::Result<PathBuf> {
+    Ok(crate::utils::dirs::app_home_dir()?.join(STUDIO_VAULT_FILE))
+}
+
+fn read_studio_vault_sync() -> anyhow::Result<OmniStudioVaultSnapshot> {
+    let path = studio_vault_path()?;
+    if !path.is_file() {
+        return Ok(OmniStudioVaultSnapshot::default());
+    }
+    let raw = crate::utils::help::read_private_bytes(&path, 16 * 1024 * 1024)?;
+    let plain = crate::config::chain::protection::unprotect(&raw)?;
+    let vault: OmniStudioVaultSnapshot = serde_json::from_slice(&plain)?;
+    Ok(vault)
+}
+
+fn write_studio_vault_sync(mut snapshot: OmniStudioVaultSnapshot) -> anyhow::Result<bool> {
+    let path = studio_vault_path()?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    snapshot.updated_at = chrono::Utc::now().to_rfc3339();
+    let plain = serde_json::to_vec(&snapshot)?;
+    let protected = crate::config::chain::protection::protect(&plain)?;
+    crate::utils::help::save_private_bytes(&path, &protected)?;
+    Ok(true)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn omni_load_studio_vault() -> CmdResult<OmniStudioVaultSnapshot> {
+    tokio::task::spawn_blocking(read_studio_vault_sync)
+        .await
+        .map_err(|e| e.to_string())?
+        .with_error_code("OMNI_STUDIO_VAULT_READ_FAILED")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn omni_save_studio_vault(snapshot: OmniStudioVaultSnapshot) -> CmdResult<bool> {
+    tokio::task::spawn_blocking(move || write_studio_vault_sync(snapshot))
+        .await
+        .map_err(|e| e.to_string())?
+        .with_error_code("OMNI_STUDIO_VAULT_SAVE_FAILED")
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn omni_win_get_tun_service_status() -> CmdResult<crate::core::omni_tun_service::OmniTunServiceStatus> {
+    Ok(crate::core::omni_tun_service::query_status_async().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn omni_win_install_tun_service() -> CmdResult<crate::core::omni_tun_service::OmniTunServiceStatus> {
+    match crate::core::omni_tun_service::install_service().await {
+        Ok(status) => {
+            clash_verge_logging::logging!(
+                info,
+                clash_verge_logging::Type::Cmd,
+                "[OmniService] 安装/修复免管理员 TUN 服务完成: installed={} running={} version={}",
+                status.installed,
+                status.running,
+                status.version.as_deref().unwrap_or("-")
+            );
+            Ok(status)
+        }
+        Err(err) => {
+            clash_verge_logging::logging!(
+                warn,
+                clash_verge_logging::Type::Cmd,
+                "[OmniService] 安装/修复免管理员 TUN 服务失败: {:#}",
+                err
+            );
+            Err(err).with_error_code("OMNI_TUN_SERVICE_INSTALL_FAILED")
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn omni_win_uninstall_tun_service() -> CmdResult<crate::core::omni_tun_service::OmniTunServiceStatus> {
+    match crate::core::omni_tun_service::uninstall_service().await {
+        Ok(status) => {
+            clash_verge_logging::logging!(
+                info,
+                clash_verge_logging::Type::Cmd,
+                "[OmniService] 卸载免管理员 TUN 服务完成: installed={}",
+                status.installed
+            );
+            Ok(status)
+        }
+        Err(err) => {
+            clash_verge_logging::logging!(
+                warn,
+                clash_verge_logging::Type::Cmd,
+                "[OmniService] 卸载免管理员 TUN 服务失败: {:#}",
+                err
+            );
+            Err(err).with_error_code("OMNI_TUN_SERVICE_UNINSTALL_FAILED")
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn omni_win_detect_proxy_conflicts() -> CmdResult<crate::core::omni_conflict::OmniProxyConflictReport> {
+    Ok(crate::core::omni_conflict::detect_proxy_conflicts().await)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn omni_win_takeover_proxy_conflicts() -> CmdResult<crate::core::omni_conflict::OmniProxyTakeoverResult> {
+    match crate::core::omni_conflict::takeover_proxy_conflicts().await {
+        Ok(res) => {
+            clash_verge_logging::logging!(
+                info,
+                clash_verge_logging::Type::Cmd,
+                "[OmniConflict] 冲突接管执行完毕: stopped={:?} killed={} clearedProxy={} reclaimed={} remaining={}",
+                res.stopped_services,
+                res.killed_processes.len(),
+                res.cleared_system_proxy,
+                res.reclaimed_desired_port,
+                res.remaining_conflicts.len()
+            );
+            Ok(res)
+        }
+        Err(err) => {
+            clash_verge_logging::logging!(
+                warn,
+                clash_verge_logging::Type::Cmd,
+                "[OmniConflict] 冲突接管失败: {:#}",
+                err
+            );
+            Err(err).with_error_code("OMNI_CONFLICT_TAKEOVER_FAILED")
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn batch_ping_budget_covers_partial_waves_and_caps_total_wait() {
+    for (count, seconds) in [(0, 25), (32, 25), (33, 30), (100, 70), (200, 90)] {
+        assert_eq!(batch_ping_budget(count), std::time::Duration::from_secs(seconds));
+    }
+}
+
 #[cfg(test)]
 mod exit_vault_tests {
-    use super::{OmniSavedExitProfile, OmniSavedExitVault};
+    use super::{OmniSavedExitProfile, OmniSavedExitVault, redact_url_for_log};
+
+    #[test]
+    fn redact_url_for_log_masks_tokens_and_credentials() {
+        assert_eq!(
+            redact_url_for_log("https://liangxin.xyz/api/v1/liangxin?OwO=5d8afbd547345ef8a2acc72bbbc90a79"),
+            "https://liangxin.xyz/api/v1/liangxin?***"
+        );
+        assert_eq!(
+            redact_url_for_log("https://dasho.example.com/api/v1/pq/156fc2ef9b0b9ec69b966a5beeae471e"),
+            "https://dasho.example.com/api/v1/pq/***"
+        );
+        assert_eq!(
+            redact_url_for_log("https://user:pass@example.com/sub?token=secret#frag"),
+            "https://***@example.com/sub?***#***"
+        );
+        assert_eq!(
+            redact_url_for_log("https://example.com/clean/feed.yaml"),
+            "https://example.com/clean/feed.yaml"
+        );
+    }
 
     #[test]
     fn saved_exit_vault_dpapi_seal_and_open_roundtrip() -> anyhow::Result<()> {

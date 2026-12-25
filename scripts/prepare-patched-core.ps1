@@ -51,9 +51,14 @@ foreach ($patch in $patches.files) {
 }
 $moduleFile = Join-Path $sourceRoot 'go.mod'
 $moduleText = Get-Content -LiteralPath (Join-Path $OmniRoot 'core/go.mod') -Encoding UTF8 -Raw
+$corePrefix = (Join-Path $OmniRoot 'core').Replace('\', '/') + '/'
 foreach ($moduleVersion in $modules.Keys) {
     $moduleName = $moduleVersion.Substring(0, $moduleVersion.IndexOf('@'))
     $modulePath = $modules[$moduleVersion].Replace('\', '/')
+    # Go 的 -trimpath 不会清除 replace 元数据。模块内补丁用相对于 core 的路径。
+    if ($modulePath.StartsWith($corePrefix, [StringComparison]::Ordinal)) {
+        $modulePath = './' + $modulePath.Substring($corePrefix.Length)
+    }
     $moduleText += "`nreplace $moduleName => `"$modulePath`"`n"
 }
 [IO.File]::WriteAllText($moduleFile, $moduleText, [Text.UTF8Encoding]::new($false))

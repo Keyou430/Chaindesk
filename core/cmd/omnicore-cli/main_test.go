@@ -4,9 +4,60 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"net"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestServeStdioBoundsRequestsAndAcceptsCancellationWhenFull(t *testing.T) {
+	// 只监听本机，不完成 TLS 握手，让首批请求一直占用执行名额。
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	var input strings.Builder
+	for id := 1; id <= 8; id++ {
+		fmt.Fprintf(&input, "{\"id\":%d,\"cmd\":\"import-remote\",\"payload\":{\"url\":\"https://%s/sub\"}}\n", id, ln.Addr())
+	}
+	input.WriteString("{\"id\":9,\"cmd\":\"ping-worker\"}\n")
+	for id := 1; id <= 8; id++ {
+		fmt.Fprintf(&input, "{\"id\":%d,\"cmd\":\"cancel\"}\n", id)
+	}
+	var out bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- serveStdio(strings.NewReader(input.String()), &out) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("worker did not release blocked requests on cancellation")
+	}
+	decoder := json.NewDecoder(&out)
+	seen := map[uint64]string{}
+	for decoder.More() {
+		var resp rpcResponse
+		if err := decoder.Decode(&resp); err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := seen[resp.ID]; exists || resp.OK {
+			t.Fatalf("unexpected reply: %+v", resp)
+		}
+		seen[resp.ID] = resp.ErrorCode
+	}
+	if seen[9] != "RPC_BUSY" {
+		t.Fatalf("excess request was not rejected: %v", seen)
+	}
+	for id := uint64(1); id <= 8; id++ {
+		if seen[id] != "RPC_CANCELLED" {
+			t.Fatalf("missing cancellation for %d: %v", id, seen)
+		}
+	}
+}
 
 func TestServeStdioMultiplexedRequests(t *testing.T) {
 	uri := "anytls://secretpass@edge.example.com:443?sni=edge.example.com#WinFastNode"

@@ -1,5 +1,7 @@
 param(
-    [switch]$RebuildWeb
+    [switch]$RebuildWeb,
+    [switch]$SkipCoreBuild,
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -7,17 +9,21 @@ $ErrorActionPreference = 'Stop'
 
 Write-Host "=== [Item 16] Staging Runtime Assets & Activating MSVC Environment ==="
 $global:LASTEXITCODE = 0
-& (Join-Path $PSScriptRoot 'stage-runtime-assets.ps1')
+& (Join-Path $PSScriptRoot 'stage-runtime-assets.ps1') -DesktopOnly
 
 $vsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vsRoot = & $vsWhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vsRoot) { throw 'Microsoft C++ build tools are required' }
 Import-Module (Join-Path $vsRoot 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
-Enter-VsDevShell -VsInstallPath $vsRoot -SkipAutomaticLocation -DevCmdArguments '-arch=amd64 -host_arch=amd64 -vcvars_ver=14.44'
+$devArgs = '-arch=amd64 -host_arch=amd64'
+if (Test-Path -Path (Join-Path $vsRoot 'VC\Tools\MSVC\14.44.*')) { $devArgs += ' -vcvars_ver=14.44' }
+Enter-VsDevShell -VsInstallPath $vsRoot -SkipAutomaticLocation -DevCmdArguments $devArgs
 
 $desktopDir = Join-Path $OmniRoot 'desktop'
 $tauriDir = Join-Path $desktopDir 'src-tauri'
-$env:CARGO_TARGET_DIR = Join-Path $DesktopCache 'target'
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $OmniRoot 'dist' }
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
 
 # 1. Ensure Frontend Production Bundle Exists
 $webIndex = Join-Path $desktopDir 'dist\index.html'
@@ -25,29 +31,50 @@ if ($RebuildWeb -or (-not (Test-Path -LiteralPath $webIndex))) {
     Push-Location $desktopDir
     try {
         Write-Host "=== Building Frontend Production Assets ==="
-        & pnpm.exe run web:build
+        & pnpm run web:build
         if ($LASTEXITCODE -ne 0) { throw 'Frontend web:build failed' }
     } finally {
         Pop-Location
     }
 }
 
-# 2. Ensure omnicore-cli.exe Is Present
-$cliSrc = Join-Path $OmniRoot 'dist\cross-platform\omnicore-cli-windows-amd64.exe'
+# 2. Ensure omnicore-cli.exe and omniproxy-service.exe Are Present and Up-to-Date
 $cliRes = Join-Path $tauriDir 'resources\omnicore-cli.exe'
-if (Test-Path -LiteralPath $cliSrc) {
-    Copy-Item -LiteralPath $cliSrc -Destination $cliRes -Force
-} elseif (-not (Test-Path -LiteralPath $cliRes)) {
+$svcRes = Join-Path $tauriDir 'resources\omniproxy-service.exe'
+if ($SkipCoreBuild -and ((-not (Test-Path -LiteralPath $cliRes -PathType Leaf)) -or (-not (Test-Path -LiteralPath $svcRes -PathType Leaf)))) {
+    throw 'SkipCoreBuild requires both omnicore-cli.exe and omniproxy-service.exe in src-tauri/resources'
+}
+$coreSourceDirs = Get-ChildItem -Path (Join-Path $OmniRoot 'core') -Directory | Where-Object { $_.Name -ne '.build' }
+$newestCoreFile = $coreSourceDirs | ForEach-Object {
+    Get-ChildItem -Path $_.FullName -Recurse -File -Include *.go, pinned_domains.json
+} | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+$needsCoreBuild = (-not (Test-Path -LiteralPath $cliRes)) -or (-not (Test-Path -LiteralPath $svcRes)) -or (
+    (-not $SkipCoreBuild) -and $newestCoreFile -and (
+        ((Get-Item -LiteralPath $cliRes).LastWriteTimeUtc -lt $newestCoreFile.LastWriteTimeUtc) -or
+        ((Get-Item -LiteralPath $svcRes).LastWriteTimeUtc -lt $newestCoreFile.LastWriteTimeUtc)
+    )
+)
+if ($needsCoreBuild) {
+    Write-Host "=== Rebuilding omnicore-cli.exe and omniproxy-service.exe from latest Go core sources ==="
     & (Join-Path $PSScriptRoot 'test-omnicore.ps1')
 }
 
 # 3. Build Windows-Optimized Thin-LTO + CETCOMPAT Stripped Desktop Binary
 Push-Location $desktopDir
+$priorRustFlags = $env:CARGO_ENCODED_RUSTFLAGS
 try {
+    # 崩溃信息中的依赖路径也会写入发布程序，避免带出构建机用户名。
+    $flags = if ($priorRustFlags) { $priorRustFlags.Split([char]31) } else { $env:RUSTFLAGS -split '\s+' }
+    $flags = @($flags | Where-Object { $_ }) + @(
+        "--remap-path-prefix=$env:CARGO_HOME=/cargo",
+        "--remap-path-prefix=$OmniRoot=/omniproxy"
+    )
+    $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
     Write-Host "=== Building OmniProxy Desktop Portable Binary (win-release ThinLTO + CETCOMPAT + Stripped) ==="
-    & cargo.exe build --manifest-path src-tauri/Cargo.toml --bin clash-verge --profile win-release --offline --locked
+    & cargo.exe build --manifest-path src-tauri/Cargo.toml --bin clash-verge --profile win-release --locked
     if ($LASTEXITCODE -ne 0) { throw 'Cargo win-release portable binary build failed' }
 } finally {
+    $env:CARGO_ENCODED_RUSTFLAGS = $priorRustFlags
     Pop-Location
 }
 
@@ -57,7 +84,7 @@ if (-not (Test-Path -LiteralPath $builtExe)) {
 }
 
 # 4. Assemble Clean Portable Layout in Isolated Staging Dir (safe even while live OmniProxy.exe is running)
-$livePortableDir = Join-Path $OmniRoot 'dist\OmniProxy-windows-x64-portable'
+$livePortableDir = Join-Path $OutputDirectory 'OmniProxy-windows-x64-portable'
 $stagingRoot = Join-Path $env:TEMP ("omniproxy-portable-stage-" + [guid]::NewGuid().ToString('N'))
 $portableDir = Join-Path $stagingRoot 'OmniProxy-windows-x64-portable'
 New-Item -ItemType Directory -Force -Path `
@@ -84,6 +111,7 @@ if ($wv2Dll) {
 Copy-Item -LiteralPath (Join-Path $tauriDir 'core\mihomo.exe') -Destination (Join-Path $portableDir 'core\mihomo.exe') -Force
 Copy-Item -LiteralPath (Join-Path $tauriDir 'core\xray.exe') -Destination (Join-Path $portableDir 'core\xray.exe') -Force
 Copy-Item -LiteralPath $cliRes -Destination (Join-Path $portableDir 'resources\omnicore-cli.exe') -Force
+Copy-Item -LiteralPath $svcRes -Destination (Join-Path $portableDir 'resources\omniproxy-service.exe') -Force
 Copy-Item -LiteralPath (Join-Path $tauriDir 'resources\xray.exe') -Destination (Join-Path $portableDir 'resources\xray.exe') -Force
 Copy-Item -LiteralPath (Join-Path $tauriDir 'resources\wintun.dll') -Destination (Join-Path $portableDir 'resources\wintun.dll') -Force
 Copy-Item -LiteralPath (Join-Path $tauriDir 'resources\rules\geoip.dat') -Destination (Join-Path $portableDir 'resources\rules\geoip.dat') -Force
@@ -121,14 +149,14 @@ Write-Host "=== Running PE Static Import Table Audit (dumpbin /imports) ==="
 $dumpbinCmd = Get-Command 'dumpbin.exe' -ErrorAction Stop
 $auditLog = @()
 $auditedBinaries = @()
-foreach ($binRel in @('OmniProxy.exe', 'resources\omnicore-cli.exe', 'core\mihomo.exe', 'core\xray.exe')) {
+foreach ($binRel in @('OmniProxy.exe', 'resources\omnicore-cli.exe', 'resources\omniproxy-service.exe', 'core\mihomo.exe', 'core\xray.exe')) {
     $binPath = Join-Path $portableDir $binRel
     $rawDump = & $dumpbinCmd.Source /imports $binPath
     if ($LASTEXITCODE -ne 0) { throw "dumpbin /imports failed on $binPath" }
     $auditLog += "================================================================="
     $auditLog += "TARGET: $binRel"
     $auditLog += "================================================================="
-    $auditLog += $rawDump
+    $auditLog += ($rawDump | ForEach-Object { $_.Replace($binPath, $binRel) })
 
     $dlls = @()
     foreach ($line in $rawDump) {
@@ -360,7 +388,7 @@ if (($preProxyEnable -ne $postProxyEnable) -or ($preProxyServer -ne $postProxySe
 $omniExeSizeMiB = [math]::Round((Get-Item -LiteralPath $omniExe).Length / 1MB, 2)
 $smokeSummary = [ordered]@{
     generatedAtUtc            = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
-    portableDirectory         = $livePortableDir
+    portableDirectory         = (Split-Path -Leaf $livePortableDir)
     omniProxyExeSizeMiB       = $omniExeSizeMiB
     peImportAudit             = 'PASSED'
     peSecurityMitigations     = @('High Entropy Virtual Addresses', 'Dynamic base', 'NX compatible', 'CET compatible')
@@ -391,7 +419,7 @@ Set-Content -LiteralPath $sumsPath -Value ($hashLines -join "`n") -Encoding UTF8
 
 # 8. Compress Standard Distribution Archive (OmniProxy-windows-x64-portable.zip)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-$portableZip = Join-Path (Join-Path $OmniRoot 'dist') 'OmniProxy-windows-x64-portable.zip'
+$portableZip = Join-Path $OutputDirectory 'OmniProxy-windows-x64-portable.zip'
 if (Test-Path -LiteralPath $portableZip) {
     Remove-Item -LiteralPath $portableZip -Force
 }
@@ -411,6 +439,10 @@ try {
         (Join-Path $livePortableDir 'resources\rules') | Out-Null
     Get-ChildItem -LiteralPath $livePortableDir -Filter '*.prev.exe' -ErrorAction SilentlyContinue | ForEach-Object {
         Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+    }
+    $staleMinisig = Join-Path $livePortableDir 'SHA256SUMS.txt.minisig'
+    if ((-not (Test-Path -LiteralPath (Join-Path $portableDir 'SHA256SUMS.txt.minisig'))) -and (Test-Path -LiteralPath $staleMinisig)) {
+        Remove-Item -LiteralPath $staleMinisig -Force -ErrorAction SilentlyContinue
     }
     foreach ($sf in (Get-ChildItem -LiteralPath $portableDir -Recurse -File)) {
         $rel = $sf.FullName.Substring($portableDir.Length + 1)

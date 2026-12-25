@@ -315,7 +315,12 @@ pub fn run() -> std::process::ExitCode {
                 resolve::resolve_setup_async();
                 resolve::resolve_setup_sync();
                 #[cfg(windows)]
-                core::win_power_network::start_background_guardian();
+                {
+                    core::win_power_network::start_background_guardian();
+                    tauri::async_runtime::spawn(async {
+                        let _ = core::omni_tun_service::refresh_service_ready().await;
+                    });
+                }
                 #[cfg(target_os = "linux")]
                 resolve::init_signal();
             })) {
@@ -533,6 +538,279 @@ pub fn run() -> std::process::ExitCode {
         _ => {}
     });
     std::process::ExitCode::SUCCESS
+}
+
+#[doc(hidden)]
+pub mod selftest {
+    use serde_yaml_ng::{Mapping, Value};
+
+    pub fn verify_controlled_tun_and_dns() -> anyhow::Result<()> {
+        let tun = crate::core::omni_tun::build_controlled_tun_mapping();
+        assert_eq!(
+            tun.get(Value::from("device")),
+            Some(&Value::from(crate::core::omni_tun::TUN_DEVICE_NAME))
+        );
+        let expected_stack = if cfg!(windows) { "mixed" } else { "gvisor" };
+        assert_eq!(tun.get(Value::from("stack")), Some(&Value::from(expected_stack)));
+        assert_eq!(tun.get(Value::from("strict-route")), Some(&Value::Bool(true)));
+        assert_eq!(
+            tun.get(Value::from("endpoint-independent-nat")),
+            Some(&Value::Bool(true))
+        );
+        assert_eq!(
+            tun.get(Value::from("dns-hijack")),
+            Some(&Value::Sequence(vec![
+                Value::from("any:53"),
+                Value::from("tcp://any:53"),
+            ]))
+        );
+        assert!(!tun.contains_key("inet4-address"));
+
+        let mut cfg = Mapping::new();
+        let prep_off = crate::core::omni_tun::prepare_tun_or_fallback(&mut cfg, false)?;
+        assert!(!prep_off.tun_enabled);
+        assert!(!prep_off.fallback_to_system_proxy);
+
+        let mut sample_proxy = Mapping::new();
+        sample_proxy.insert(Value::from("name"), Value::from("p1"));
+        sample_proxy.insert(Value::from("server"), Value::from("node.example.com"));
+        sample_proxy.insert(Value::from("port"), Value::from(443));
+        cfg.insert(
+            Value::from("proxies"),
+            Value::Sequence(vec![Value::Mapping(sample_proxy)]),
+        );
+        cfg.insert(
+            Value::from("rules"),
+            Value::Sequence(vec![Value::from("MATCH,CHAIN_DESK_EXIT")]),
+        );
+        crate::core::omni_tun::apply_controlled_tun(&mut cfg);
+        assert_eq!(cfg["tun"]["enable"], Value::Bool(true));
+        assert_eq!(cfg["dns"]["enhanced-mode"], Value::from("fake-ip"));
+        assert_eq!(cfg["dns"]["fake-ip-range"], Value::from("198.18.0.1/16"));
+        assert_eq!(cfg["dns"]["respect-rules"], Value::Bool(true));
+        assert_eq!(cfg["dns"]["ipv6"], Value::Bool(false));
+        assert!(
+            cfg["dns"]["fake-ip-filter"]
+                .as_sequence()
+                .is_some_and(|list| list.contains(&Value::from("node.example.com")))
+        );
+        assert_eq!(cfg["sniffer"]["enable"], Value::Bool(true));
+        if cfg!(windows) {
+            assert_eq!(cfg["find-process-mode"], Value::from("strict"));
+            assert_eq!(
+                cfg["rules"][0],
+                Value::from("PROCESS-NAME,omnicore-cli.exe,DIRECT")
+            );
+            assert_eq!(cfg["rules"][1], Value::from("PROCESS-NAME,xray.exe,DIRECT"));
+        }
+        Ok(())
+    }
+
+    pub fn verify_simple_chain_builder_anti_leak() -> anyhow::Result<()> {
+        use crate::config::chain::{ExitAuthentication, ExitEndpoint, RulePreset, builder, importer};
+
+        let imported = importer::parse(
+            "proxies: [{name: Front, type: ss, server: example.com, port: 443, cipher: aes-128-gcm, password: 'a'}]\n"
+                .into(),
+            "selftest".into(),
+            None,
+        )?;
+        let endpoint = ExitEndpoint {
+            host: "exit.example.com".into(),
+            port: 1080,
+        };
+        let auth = ExitAuthentication {
+            username: "u".into(),
+            password: "p".into(),
+        };
+
+        let all_proxy = builder::build(&imported.nodes[0], &endpoint, &auth, RulePreset::AllProxy, 7897)?;
+        let all_rules = all_proxy["rules"]
+            .as_sequence()
+            .ok_or_else(|| anyhow::anyhow!("missing rules"))?;
+        assert_eq!(all_rules[0], Value::from("NETWORK,udp,REJECT"));
+        assert_eq!(all_proxy["dns"]["respect-rules"], Value::Bool(true));
+        assert_eq!(all_proxy["sniffer"]["enable"], Value::Bool(true));
+        assert!(
+            !all_proxy["dns"]
+                .as_mapping()
+                .ok_or_else(|| anyhow::anyhow!("missing dns"))?
+                .contains_key("direct-nameserver")
+        );
+
+        let china = builder::build(&imported.nodes[0], &endpoint, &auth, RulePreset::ChinaDirect, 7897)?;
+        let china_rules = china["rules"]
+            .as_sequence()
+            .ok_or_else(|| anyhow::anyhow!("missing china rules"))?;
+        let pos = |rule: &str| china_rules.iter().position(|item| item.as_str() == Some(rule));
+        let cn_pos = pos("GEOSITE,cn,DIRECT").ok_or_else(|| anyhow::anyhow!("missing GEOSITE,cn,DIRECT"))?;
+        for domain in [
+            "browserleaks.com",
+            "ipleak.net",
+            "openai.com",
+            "anthropic.com",
+            "claudeusercontent.com",
+            "windsurf.com",
+        ] {
+            let rule = format!("DOMAIN-SUFFIX,{domain},CHAIN_DESK_EXIT");
+            let p = pos(&rule).ok_or_else(|| anyhow::anyhow!("missing pinned rule {rule}"))?;
+            assert!(p < cn_pos, "{rule} must precede GEOSITE,cn,DIRECT");
+        }
+        assert!(china["dns"]["nameserver-policy"].as_mapping().is_some());
+        Ok(())
+    }
+
+    pub fn verify_legacy_dns_detection_and_default_template() -> anyhow::Result<()> {
+        let default_map = crate::utils::init::default_dns_config_mapping();
+        assert!(!crate::utils::init::is_legacy_leaking_dns_config(&default_map));
+
+        let legacy_ipv6: Mapping = serde_yaml_ng::from_str("dns:\n  ipv6: true\n  respect-rules: true\n")?;
+        assert!(crate::utils::init::is_legacy_leaking_dns_config(&legacy_ipv6));
+
+        let legacy_respect: Mapping = serde_yaml_ng::from_str("dns:\n  ipv6: false\n  respect-rules: false\n")?;
+        assert!(crate::utils::init::is_legacy_leaking_dns_config(&legacy_respect));
+
+        let legacy_alidns: Mapping = serde_yaml_ng::from_str(
+            "dns:\n  ipv6: false\n  respect-rules: true\n  nameserver:\n    - https://dns.alidns.com/dns-query\n",
+        )?;
+        assert!(crate::utils::init::is_legacy_leaking_dns_config(&legacy_alidns));
+
+        let legacy_system: Mapping = serde_yaml_ng::from_str(
+            "dns:\n  ipv6: false\n  respect-rules: true\n  default-nameserver:\n    - system\n",
+        )?;
+        assert!(crate::utils::init::is_legacy_leaking_dns_config(&legacy_system));
+        Ok(())
+    }
+
+    pub fn verify_environment_audit_scoring() -> anyhow::Result<()> {
+        let mut clean_cfg = Mapping::new();
+        crate::core::omni_tun::apply_controlled_tun(&mut clean_cfg);
+        let clean = crate::core::omni_audit::evaluate_audit_snapshot(crate::core::omni_audit::AuditSnapshotInput {
+            checked_at: "2026-12-03 13:30:00".to_owned(),
+            active_config: Some(clean_cfg),
+            legacy_dns_config: false,
+            conflicting_proxy_processes: Vec::new(),
+            ipv6_exposed: false,
+            probe_ipv4: Some("204.0.62.147".to_owned()),
+            probe_consistent: Some(true),
+            probe_source_count: 2,
+            anthropic_result: Some((true, 404, 180)),
+            openai_result: Some((true, 421, 160)),
+        });
+        assert_eq!(clean.score, 100);
+        assert_eq!(clean.rating, "low_risk");
+        assert!(clean.tun_active);
+        assert!(clean.summary_text.contains("204.0.62.147"));
+
+        let degraded_cfg: Mapping =
+            serde_yaml_ng::from_str("dns:\n  ipv6: true\n  respect-rules: false\ntun:\n  enable: false\n")?;
+        let degraded = crate::core::omni_audit::evaluate_audit_snapshot(crate::core::omni_audit::AuditSnapshotInput {
+            checked_at: "2026-12-03 13:30:00".to_owned(),
+            active_config: Some(degraded_cfg),
+            legacy_dns_config: true,
+            conflicting_proxy_processes: vec!["clash-verge.exe".to_owned()],
+            ipv6_exposed: true,
+            probe_ipv4: None,
+            probe_consistent: None,
+            probe_source_count: 0,
+            anthropic_result: None,
+            openai_result: None,
+        });
+        assert!(degraded.score < 60);
+        assert_eq!(degraded.rating, "high_risk");
+        assert!(degraded.legacy_dns_config);
+        assert!(degraded.summary_text.contains("clash-verge.exe"));
+
+        let single_source = crate::core::omni_audit::evaluate_audit_snapshot(crate::core::omni_audit::AuditSnapshotInput {
+            probe_ipv4: Some("203.0.113.7".to_owned()),
+            probe_consistent: Some(true),
+            probe_source_count: 1,
+            ..Default::default()
+        });
+        let ipv4 = single_source.checks.iter().find(|check| check.id == "exit_ipv4").unwrap();
+        assert_eq!(ipv4.status, "warn");
+        assert!(!ipv4.detail.contains("实测出口一致"));
+
+        for (count, consistent, address, expected) in [
+            (0, None, None, "warn"),
+            (2, Some(true), Some("203.0.113.7"), "pass"),
+            (2, Some(false), Some("203.0.113.7"), "fail"),
+        ] {
+            let report = crate::core::omni_audit::evaluate_audit_snapshot(crate::core::omni_audit::AuditSnapshotInput {
+                probe_source_count: count,
+                probe_consistent: consistent,
+                probe_ipv4: address.map(str::to_owned),
+                ..Default::default()
+            });
+            assert_eq!(report.checks.iter().find(|check| check.id == "exit_ipv4").unwrap().status, expected);
+        }
+        Ok(())
+    }
+
+    pub fn verify_auto_heal_cooldown_and_base_ipv6() -> anyhow::Result<()> {
+        assert!(!crate::core::omni_session::is_within_own_network_mutation_cooldown(
+            100_000, 0
+        ));
+        assert!(crate::core::omni_session::is_within_own_network_mutation_cooldown(
+            100_000, 90_000
+        ));
+        assert!(!crate::core::omni_session::is_within_own_network_mutation_cooldown(
+            100_000, 80_000
+        ));
+        assert_eq!(crate::core::omni_session::compute_auto_heal_backoff_ms(0), 0);
+        assert_eq!(crate::core::omni_session::compute_auto_heal_backoff_ms(1), 30_000);
+        assert_eq!(crate::core::omni_session::compute_auto_heal_backoff_ms(2), 120_000);
+        assert_eq!(crate::core::omni_session::compute_auto_heal_backoff_ms(3), 300_000);
+        assert_eq!(crate::core::omni_session::compute_auto_heal_backoff_ms(5), 300_000);
+        assert!(crate::core::omni_session::is_auto_heal_backoff_active(100_000, 80_000, 1));
+        assert!(!crate::core::omni_session::is_auto_heal_backoff_active(120_000, 80_000, 1));
+        let conflict_err = crate::config::chain::failure(
+            "RESTORE_CONFLICT",
+            "Another application changed the system proxy. Its current settings were preserved.",
+        );
+        assert!(crate::core::omni_session::is_system_proxy_conflict(&conflict_err));
+        let other_err = anyhow::anyhow!("CHAIN_PROBE_FAILED");
+        assert!(!crate::core::omni_session::is_system_proxy_conflict(&other_err));
+        #[cfg(windows)]
+        {
+            use crate::core::chain_diagnostic::classify_diagnostic_lines;
+            let tls_hint = classify_diagnostic_lines(&[
+                "time=\"2026-12-11T09:40:05Z\" level=warning msg=\"x509: certificate signed by unknown authority\"".to_owned(),
+            ]);
+            assert_eq!(tls_hint.map(|h| (h.code, h.hop)), Some(("FRONT_TLS_FAILED", "front")));
+
+            let exit_auth = classify_diagnostic_lines(&[
+                "msg=\"dial CHAIN_DESK_FIXED_EXIT error: socks5 authentication rejected\"".to_owned(),
+            ]);
+            assert_eq!(exit_auth.map(|h| (h.code, h.hop)), Some(("EXIT_SOCKS5_AUTH_FAILED", "exit")));
+
+            let exit_dial = classify_diagnostic_lines(&[
+                "msg=\"dial CHAIN_DESK_FIXED_EXIT error: i/o timeout\"".to_owned(),
+            ]);
+            assert_eq!(exit_dial.map(|h| (h.code, h.hop)), Some(("EXIT_DIAL_FAILED", "exit")));
+
+            let xray_bridge = classify_diagnostic_lines(&[
+                "msg=\"dial CHAIN_XRAY_BRIDGE_NODE error: connection refused\"".to_owned(),
+            ]);
+            assert_eq!(xray_bridge.map(|h| (h.code, h.hop)), Some(("XRAY_BRIDGE_FAILED", "xray_bridge")));
+
+            let dns_fail = classify_diagnostic_lines(&[
+                "msg=\"lookup example.invalid: no such host\"".to_owned(),
+            ]);
+            assert_eq!(dns_fail.map(|h| (h.code, h.hop)), Some(("DNS_RESOLVE_FAILED", "dns")));
+
+            let front_dial = classify_diagnostic_lines(&[
+                "msg=\"dial CHAIN_DESK_NODE_1 error: i/o timeout\"".to_owned(),
+            ]);
+            assert_eq!(front_dial.map(|h| (h.code, h.hop)), Some(("FRONT_DIAL_TIMEOUT", "front")));
+
+            assert!(classify_diagnostic_lines(&[]).is_none());
+            assert!(classify_diagnostic_lines(&["level=info msg=\"Start initial configuration\"".to_owned()]).is_none());
+        }
+        let base_cfg = crate::config::IClashTemp::template().0;
+        assert_eq!(base_cfg.get("ipv6").and_then(|v| v.as_bool()), Some(false));
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -32,9 +32,11 @@ pub(crate) async fn start_global_coprocessor(
     anti_dpi: Option<&OmniAntiDpiConfig>,
     asset_dir: Option<PathBuf>,
     browser_dialer_addr: Option<String>,
+    allow_insecure_tls: bool,
 ) -> Result<OmniBridgeCredentials> {
     stop_global_coprocessor().await?;
-    let instance = XrayCoProcessor::start(xray_binary, hops, anti_dpi, asset_dir, browser_dialer_addr).await?;
+    let instance =
+        XrayCoProcessor::start(xray_binary, hops, anti_dpi, asset_dir, browser_dialer_addr, allow_insecure_tls).await?;
     let bridge = instance.bridge.clone();
     *active_slot().lock().await = Some(instance);
     Ok(bridge)
@@ -74,6 +76,7 @@ struct CompileXrayRequest<'a> {
     port: i32,
     username: &'a str,
     password: &'a str,
+    allow_insecure_tls: bool,
 }
 
 #[derive(Deserialize)]
@@ -95,6 +98,7 @@ impl XrayCoProcessor {
         anti_dpi: Option<&OmniAntiDpiConfig>,
         asset_dir: Option<PathBuf>,
         browser_dialer_addr: Option<String>,
+        allow_insecure_tls: bool,
     ) -> Result<Self> {
         if !xray_binary.is_file() {
             bail!("XRAY_BINARY_NOT_FOUND");
@@ -115,6 +119,7 @@ impl XrayCoProcessor {
                     port: i32::from(port),
                     username: &username,
                     password: &password,
+                    allow_insecure_tls,
                 },
             )
             .await?;

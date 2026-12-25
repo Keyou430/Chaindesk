@@ -24,6 +24,7 @@ import (
 )
 
 const maxInputBytes = 16 * 1024 * 1024
+const maxWorkerRequests = 8
 
 type rpcRequest struct {
 	ID      uint64          `json:"id"`
@@ -61,7 +62,7 @@ func main() {
 		writeErr("INPUT_TOO_LARGE")
 		os.Exit(1)
 	}
-	res, dispatchErr := dispatchCommand(cmd, input)
+	res, dispatchErr := dispatchCommand(context.Background(), cmd, input)
 	writeJSON(res, dispatchErr)
 }
 
@@ -71,6 +72,8 @@ func serveStdio(r io.Reader, w io.Writer) error {
 
 	var writeMu sync.Mutex
 	var inflight sync.WaitGroup
+	var activeMu sync.Mutex
+	active := make(map[uint64]context.CancelFunc)
 
 	send := func(resp rpcResponse) {
 		encoded, err := json.Marshal(resp)
@@ -84,7 +87,7 @@ func serveStdio(r io.Reader, w io.Writer) error {
 	}
 
 	for scanner.Scan() {
-		line := append([]byte(nil), scanner.Bytes()...)
+		line := scanner.Bytes()
 		if len(line) == 0 {
 			continue
 		}
@@ -93,9 +96,33 @@ func serveStdio(r io.Reader, w io.Writer) error {
 			send(rpcResponse{ID: req.ID, OK: false, ErrorCode: "RPC_REQUEST_INVALID"})
 			continue
 		}
+		// 不能在读循环等待执行名额，否则满载时排在后面的取消消息也无法处理。
+		activeMu.Lock()
+		cancelActive := active[req.ID]
+		if req.Cmd == "cancel" {
+			activeMu.Unlock()
+			if cancelActive != nil {
+				cancelActive()
+			}
+			continue
+		}
+		if cancelActive != nil || len(active) >= maxWorkerRequests {
+			activeMu.Unlock()
+			send(rpcResponse{ID: req.ID, ErrorCode: "RPC_BUSY"})
+			continue
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		active[req.ID] = cancel
+		activeMu.Unlock()
 		inflight.Add(1)
 		go func(req rpcRequest) {
 			defer inflight.Done()
+			defer func() {
+				cancel()
+				activeMu.Lock()
+				delete(active, req.ID)
+				activeMu.Unlock()
+			}()
 			var payload []byte
 			if req.RawB64 != "" {
 				decoded, err := base64.StdEncoding.DecodeString(req.RawB64)
@@ -107,7 +134,11 @@ func serveStdio(r io.Reader, w io.Writer) error {
 			} else {
 				payload = req.Payload
 			}
-			res, err := dispatchCommand(req.Cmd, payload)
+			res, err := dispatchCommand(ctx, req.Cmd, payload)
+			if ctx.Err() != nil {
+				send(rpcResponse{ID: req.ID, ErrorCode: "RPC_CANCELLED"})
+				return
+			}
 			if err != nil {
 				send(rpcResponse{ID: req.ID, OK: false, ErrorCode: err.Error()})
 				return
@@ -119,7 +150,10 @@ func serveStdio(r io.Reader, w io.Writer) error {
 	return scanner.Err()
 }
 
-func dispatchCommand(cmd string, input []byte) (any, error) {
+func dispatchCommand(parent context.Context, cmd string, input []byte) (any, error) {
+	if err := parent.Err(); err != nil {
+		return nil, err
+	}
 	if len(input) > maxInputBytes {
 		return nil, errors.New("INPUT_TOO_LARGE")
 	}
@@ -140,16 +174,17 @@ func dispatchCommand(cmd string, input []byte) (any, error) {
 		if json.Unmarshal(input, &req) != nil || req.URL == "" {
 			return nil, errors.New("DOWNLOAD_URL_INVALID")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 25*time.Second)
 		defer cancel()
 		return subscription.FetchRemoteSubscriptionWithProxy(ctx, req.URL, req.FlattenProviders, req.ProxyURL)
 	case "batch-ping":
 		var req struct {
-			Nodes         []subscription.Node `json:"nodes"`
-			ResolvedHosts map[string]string   `json:"resolvedHosts,omitempty"`
-			TargetURL     string              `json:"targetUrl,omitempty"`
-			Concurrency   int                 `json:"concurrency,omitempty"`
-			TimeoutMs     int                 `json:"timeoutMs,omitempty"`
+			Nodes            []subscription.Node `json:"nodes"`
+			ResolvedHosts    map[string]string   `json:"resolvedHosts,omitempty"`
+			TargetURL        string              `json:"targetUrl,omitempty"`
+			Concurrency      int                 `json:"concurrency,omitempty"`
+			TimeoutMs        int                 `json:"timeoutMs,omitempty"`
+			AllowInsecureTLS bool                `json:"allowInsecureTls,omitempty"`
 		}
 		if json.Unmarshal(input, &req) != nil {
 			return nil, errors.New("PING_INPUT_INVALID")
@@ -163,10 +198,16 @@ func dispatchCommand(cmd string, input []byte) (any, error) {
 			timeout = 4 * time.Second
 		}
 		budget := engine.ComputeBatchPingBudget(len(req.Nodes), concurrency, timeout)
-		ctx, cancel := context.WithTimeout(context.Background(), budget)
+		ctx, cancel := context.WithTimeout(parent, budget)
 		defer cancel()
 		engine.EnableStandaloneCLIDialer()
-		results := engine.BatchMeasureDelayWithResolvedHosts(ctx, req.Nodes, req.ResolvedHosts, req.TargetURL, concurrency, timeout)
+		results := engine.BatchMeasureDelayWithOptions(ctx, req.Nodes, engine.BatchPingOptions{
+			ResolvedHosts:    req.ResolvedHosts,
+			TargetURL:        req.TargetURL,
+			Concurrency:      concurrency,
+			Timeout:          timeout,
+			AllowInsecureTLS: req.AllowInsecureTLS,
+		})
 		return map[string]any{"results": results}, nil
 	case "qr-encode":
 		var req struct {
@@ -237,16 +278,17 @@ func dispatchCommand(cmd string, input []byte) (any, error) {
 		return chain.CompileOmni(req)
 	case "compile-xray":
 		var req struct {
-			Hops     []subscription.Node `json:"hops"`
-			AntiDPI  *xray.AntiDPIConfig `json:"antiDpi"`
-			Port     int                 `json:"port"`
-			Username string              `json:"username"`
-			Password string              `json:"password"`
+			Hops             []subscription.Node `json:"hops"`
+			AntiDPI          *xray.AntiDPIConfig `json:"antiDpi"`
+			Port             int                 `json:"port"`
+			Username         string              `json:"username"`
+			Password         string              `json:"password"`
+			AllowInsecureTLS bool                `json:"allowInsecureTls,omitempty"`
 		}
 		if json.Unmarshal(input, &req) != nil {
 			return nil, errors.New("XRAY_INPUT_INVALID")
 		}
-		cfg, err := xray.BuildCoProcessorConfig(req.Hops, req.AntiDPI, req.Port, req.Username, req.Password)
+		cfg, err := xray.BuildCoProcessorConfigWithOptions(req.Hops, req.AntiDPI, req.Port, req.Username, req.Password, req.AllowInsecureTLS)
 		if err != nil {
 			return nil, err
 		}
@@ -265,7 +307,7 @@ func dispatchCommand(cmd string, input []byte) (any, error) {
 		if timeout <= 0 || timeout > 25*time.Second {
 			timeout = 12 * time.Second
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		results := unlock.CheckAll(ctx, socks5AuthDial(req.SocksAddr, req.Username, req.Password), nil, nil)
 		return map[string]any{"results": results}, nil
@@ -306,7 +348,7 @@ func dispatchCommand(cmd string, input []byte) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 		defer cancel()
 		if err := omnisync.PushWebDAV(ctx, omnisync.WebDAVConfig{
 			EndpointURL: req.EndpointURL,
@@ -326,7 +368,7 @@ func dispatchCommand(cmd string, input []byte) (any, error) {
 		if json.Unmarshal(input, &req) != nil {
 			return nil, errors.New("SYNC_INPUT_INVALID")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 		defer cancel()
 		bundle, err := omnisync.PullWebDAV(ctx, omnisync.WebDAVConfig{
 			EndpointURL: req.EndpointURL,
@@ -362,7 +404,7 @@ func dispatchCommand(cmd string, input []byte) (any, error) {
 		if json.Unmarshal(input, &req) != nil {
 			return nil, errors.New("RULE_UPDATE_INPUT_INVALID")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 		defer cancel()
 		return rulesupdate.UpdateSignedRules(ctx, req)
 	default:

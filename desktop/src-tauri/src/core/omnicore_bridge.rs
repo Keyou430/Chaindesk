@@ -6,10 +6,11 @@ use std::{
     collections::HashMap,
     io::{BufRead as _, BufReader as StdBufReader, Write as _},
     path::PathBuf,
-    process::{Child as StdChild, ChildStdin as StdChildStdin, Command as StdCommand, Stdio},
+    process::{Child as StdChild, Command as StdCommand, Stdio},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
+        mpsc::{self, SyncSender, TrySendError},
     },
     time::{Duration, Instant},
 };
@@ -36,6 +37,8 @@ pub struct OmniNode {
     pub rejection: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_hint: Option<String>,
+    #[serde(default)]
+    pub declared_insecure_tls: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -92,6 +95,8 @@ pub struct OmniEnhanceOptions {
     pub require_fixed_exit: bool,
     pub allow_udp: bool,
     pub allow_split_direct: bool,
+    #[serde(default)]
+    pub allow_insecure_tls: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -163,6 +168,10 @@ pub struct OmniCompileInput {
     pub prefer_xray_direct: bool,
     #[serde(default)]
     pub enable_udp: bool,
+    #[serde(default)]
+    pub block_quic: bool,
+    #[serde(default)]
+    pub allow_insecure_tls: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
@@ -233,6 +242,8 @@ pub struct OmniSyncPayload {
     pub per_app_packages: Vec<String>,
     #[serde(default)]
     pub enable_udp: bool,
+    #[serde(default)]
+    pub allow_insecure_tls: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -261,11 +272,14 @@ pub(crate) fn locate_cli_binary() -> Result<PathBuf> {
             }
         }
     }
-    let workspace_candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("resources")
-        .join(exe_name);
-    if workspace_candidate.is_file() {
-        return Ok(workspace_candidate);
+    #[cfg(debug_assertions)]
+    {
+        let workspace_candidate = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join(exe_name);
+        if workspace_candidate.is_file() {
+            return Ok(workspace_candidate);
+        }
     }
     bail!("OMNICORE_CLI_NOT_FOUND")
 }
@@ -299,10 +313,33 @@ struct WorkerPingResp {
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<serde_json::Value>>>>>;
 
+const DEFAULT_BUDGET: Duration = Duration::from_secs(25);
+const IPC_GRACE: Duration = Duration::from_secs(3);
+const MAX_WORKER_REQUESTS: usize = 8;
+
+enum WorkerWrite {
+    Request(u64, Vec<u8>),
+    Cancel(u64),
+}
+
+struct PendingRpc {
+    id: u64,
+    pending: PendingMap,
+    writer: SyncSender<WorkerWrite>,
+}
+
+impl Drop for PendingRpc {
+    fn drop(&mut self) {
+        // 正常响应由读线程先移除。超时和上层取消只清理原进程里的请求，绝不阻塞调用方。
+        if self.pending.lock().remove(&self.id).is_some() {
+            let _ = self.writer.try_send(WorkerWrite::Cancel(self.id));
+        }
+    }
+}
+
 struct OmniCoreWorker {
-    pid: u32,
     child: StdChild,
-    stdin: StdChildStdin,
+    writer: SyncSender<WorkerWrite>,
     pending: PendingMap,
     #[cfg(windows)]
     _job: Option<OwnedHandle>,
@@ -328,19 +365,39 @@ impl OmniCoreWorker {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
         let mut child = cmd.spawn().context("failed to spawn persistent omnicore-cli worker")?;
-        let pid = child.id();
-
         #[cfg(windows)]
-        let job = if pid > 0 {
-            crate::core::manager::create_and_assign_sidecar_job(pid).ok()
-        } else {
-            None
-        };
+        let job = crate::core::manager::create_and_assign_sidecar_job(child.id()).ok();
 
-        let stdin = child.stdin.take().context("worker stdin unavailable")?;
+        let mut stdin = child.stdin.take().context("worker stdin unavailable")?;
         let stdout = child.stdout.take().context("worker stdout unavailable")?;
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let reader_pending = Arc::clone(&pending);
+        let writer_pending = Arc::clone(&pending);
+        // 管道写满时只阻塞专用写线程。队列为每个在途请求预留一条取消消息的空间。
+        let (writer, writes) = mpsc::sync_channel(MAX_WORKER_REQUESTS * 2);
+        std::thread::Builder::new()
+            .name("omnicore-stdio-writer".to_owned())
+            .spawn(move || {
+                while let Ok(message) = writes.recv() {
+                    let line = match message {
+                        WorkerWrite::Request(id, line) => {
+                            if !writer_pending.lock().contains_key(&id) {
+                                continue;
+                            }
+                            line
+                        }
+                        WorkerWrite::Cancel(id) => format!("{{\"id\":{id},\"cmd\":\"cancel\"}}\n").into_bytes(),
+                    };
+                    if stdin.write_all(&line).and_then(|()| stdin.flush()).is_err() {
+                        drop(writes);
+                        for (_, sender) in writer_pending.lock().drain() {
+                            let _ = sender.send(Err(anyhow::anyhow!("OMNICORE_WORKER_PIPE_BROKEN")));
+                        }
+                        break;
+                    }
+                }
+            })
+            .context("failed spawning omnicore writer thread")?;
 
         // Use a dedicated OS reader thread rather than Tokio's BlockingPool so `Runtime::drop`
         // never blocks at shutdown or at the end of `#[tokio::test]` while the singleton stays warm.
@@ -375,9 +432,8 @@ impl OmniCoreWorker {
             .context("failed spawning omnicore reader thread")?;
 
         Ok(Self {
-            pid,
             child,
-            stdin,
+            writer,
             pending,
             #[cfg(windows)]
             _job: job,
@@ -415,7 +471,7 @@ async fn send_worker_rpc(
     .context("OMNICORE_ENCODE_FAILED")?;
     line.push(b'\n');
 
-    let rx = {
+    let (_registration, rx) = {
         let mut guard = worker_slot().lock();
         let needs_spawn = guard.as_mut().is_none_or(|w| !w.is_alive());
         if needs_spawn {
@@ -423,30 +479,45 @@ async fn send_worker_rpc(
         }
         let worker = guard.as_mut().context("worker missing")?;
         let (tx, rx) = oneshot::channel();
-        worker.pending.lock().insert(req_id, tx);
-        if let Err(write_err) = worker.stdin.write_all(&line).and_then(|()| worker.stdin.flush()) {
+        {
+            let mut pending = worker.pending.lock();
+            if pending.len() >= MAX_WORKER_REQUESTS {
+                bail!("RPC_BUSY");
+            }
+            pending.insert(req_id, tx);
+        }
+        if let Err(err) = worker.writer.try_send(WorkerWrite::Request(req_id, line)) {
             worker.pending.lock().remove(&req_id);
+            if matches!(err, TrySendError::Full(_)) {
+                bail!("RPC_BUSY");
+            }
             if let Some(mut dead) = guard.take() {
                 let _ = dead.child.kill();
                 let _ = dead.child.wait();
             }
-            return Err(write_err).context("OMNICORE_WORKER_PIPE_BROKEN");
+            bail!("OMNICORE_WORKER_PIPE_BROKEN");
         }
-        let _ = worker.pid;
-        rx
+        let registration = PendingRpc {
+            id: req_id,
+            pending: Arc::clone(&worker.pending),
+            writer: worker.writer.clone(),
+        };
+        (registration, rx)
     };
 
-    tokio::time::timeout(Duration::from_secs(28), rx)
-        .await
-        .context("OMNICORE_CLI_TIMEOUT")?
-        .context("OMNICORE_WORKER_CLOSED")?
+    rx.await.context("OMNICORE_WORKER_CLOSED")?
 }
 
 pub(crate) async fn ping_persistent_worker() -> Result<(u32, u64)> {
+    let ping = || async {
+        tokio::time::timeout(DEFAULT_BUDGET + IPC_GRACE, send_worker_rpc("ping-worker", Some(b"{}"), None))
+            .await
+            .context("OMNICORE_CLI_TIMEOUT")?
+    };
     // Ensure warm worker first so we measure true steady-state IPC latency.
-    let _ = send_worker_rpc("ping-worker", Some(b"{}"), None).await?;
+    let _ = ping().await?;
     let started = Instant::now();
-    let val = send_worker_rpc("ping-worker", Some(b"{}"), None).await?;
+    let val = ping().await?;
     let rtt_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let parsed: WorkerPingResp = serde_json::from_value(val).context("OMNICORE_PING_DECODE_FAILED")?;
     Ok((parsed.pid, rtt_us))
@@ -474,19 +545,13 @@ async fn invoke_cli_oneshot<R: DeserializeOwned>(subcommand: &str, stdin_bytes: 
     }
 
     let mut stdout_buf = Vec::new();
-    let collect = async {
-        if let Some(mut stdout) = child.stdout.take() {
-            stdout
-                .read_to_end(&mut stdout_buf)
-                .await
-                .context("failed reading omnicore-cli stdout")?;
-        }
-        child.wait().await.context("failed waiting for omnicore-cli")
-    };
-
-    tokio::time::timeout(Duration::from_secs(25), collect)
-        .await
-        .context("OMNICORE_CLI_TIMEOUT")??;
+    if let Some(mut stdout) = child.stdout.take() {
+        stdout
+            .read_to_end(&mut stdout_buf)
+            .await
+            .context("failed reading omnicore-cli stdout")?;
+    }
+    child.wait().await.context("failed waiting for omnicore-cli")?;
 
     if let Ok(err_env) = serde_json::from_slice::<ErrorEnvelope>(&stdout_buf)
         && let Some(code) = err_env.error_code
@@ -498,40 +563,83 @@ async fn invoke_cli_oneshot<R: DeserializeOwned>(subcommand: &str, stdin_bytes: 
     serde_json::from_slice::<R>(&stdout_buf).context("OMNICORE_INVALID_RESPONSE")
 }
 
-pub(crate) async fn invoke_cli_raw<R: DeserializeOwned>(subcommand: &str, stdin_bytes: &[u8]) -> Result<R> {
-    if std::env::var_os("OMNICORE_DISABLE_WORKER").is_none() {
-        match send_worker_rpc(subcommand, None, Some(stdin_bytes)).await {
-            Ok(val) => return serde_json::from_value(val).context("OMNICORE_INVALID_RESPONSE"),
-            Err(err) if err.to_string().contains("OMNICORE_WORKER_") => {
-                if let Ok(val) = send_worker_rpc(subcommand, None, Some(stdin_bytes)).await {
-                    return serde_json::from_value(val).context("OMNICORE_INVALID_RESPONSE");
+async fn invoke_cli<R: DeserializeOwned>(
+    subcommand: &str,
+    input: &[u8],
+    raw: bool,
+    budget: Duration,
+) -> Result<R> {
+    // 常驻进程、管道故障重试和单次进程共用同一截止时间，回退不能重置预算。
+    tokio::time::timeout(budget + IPC_GRACE, async {
+        if std::env::var_os("OMNICORE_DISABLE_WORKER").is_none() {
+            for _ in 0..2 {
+                match send_worker_rpc(subcommand, (!raw).then_some(input), raw.then_some(input)).await {
+                    Ok(val) => return serde_json::from_value(val).context("OMNICORE_INVALID_RESPONSE"),
+                    Err(err) if err.to_string().starts_with("OMNICORE_WORKER_") => continue,
+                    Err(err) => return Err(err),
                 }
             }
-            Err(err) => return Err(err),
         }
-    }
-    invoke_cli_oneshot(subcommand, stdin_bytes).await
+        invoke_cli_oneshot(subcommand, input).await
+    })
+    .await
+    .context("OMNICORE_CLI_TIMEOUT")?
+}
+
+pub(crate) async fn invoke_cli_raw<R: DeserializeOwned>(subcommand: &str, stdin_bytes: &[u8]) -> Result<R> {
+    invoke_cli(subcommand, stdin_bytes, true, DEFAULT_BUDGET).await
 }
 
 pub(crate) async fn invoke_cli_json<I: Serialize, R: DeserializeOwned>(subcommand: &str, payload: &I) -> Result<R> {
+    let budget = match subcommand {
+        "update-rules-signed" => Duration::from_secs(45),
+        _ => DEFAULT_BUDGET,
+    };
+    invoke_cli_json_with_budget(subcommand, payload, budget).await
+}
+
+pub(crate) async fn invoke_cli_json_with_budget<I: Serialize, R: DeserializeOwned>(
+    subcommand: &str,
+    payload: &I,
+    budget: Duration,
+) -> Result<R> {
     let encoded = serde_json::to_vec(payload).context("OMNICORE_ENCODE_FAILED")?;
-    if std::env::var_os("OMNICORE_DISABLE_WORKER").is_none() {
-        match send_worker_rpc(subcommand, Some(&encoded), None).await {
-            Ok(val) => return serde_json::from_value(val).context("OMNICORE_INVALID_RESPONSE"),
-            Err(err) if err.to_string().contains("OMNICORE_WORKER_") => {
-                if let Ok(val) = send_worker_rpc(subcommand, Some(&encoded), None).await {
-                    return serde_json::from_value(val).context("OMNICORE_INVALID_RESPONSE");
-                }
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    invoke_cli_oneshot(subcommand, &encoded).await
+    invoke_cli(subcommand, &encoded, false, budget).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::{OmniCompileInput, OmniCompileResult, OmniImportResult, OmniSyncPayload, invoke_cli_json, invoke_cli_raw};
+
+    #[tokio::test]
+    async fn cancelling_rpc_removes_the_waiter_before_a_reply_arrives() -> anyhow::Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let payload = format!(r#"{{"url":"https://{}/sub"}}"#, listener.local_addr()?);
+        let call = super::send_worker_rpc("import-remote", Some(payload.as_bytes()), None);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), call).await.is_err());
+        let worker = super::worker_slot().lock();
+        let pending = worker.as_ref().unwrap().pending.lock();
+        assert!(pending.values().all(|sender| !sender.is_closed()), "abandoned RPC still registered");
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "uses six real five-second timeouts against an unresponsive loopback endpoint"]
+    async fn slow_batch_returns_all_results_after_six_waves() -> anyhow::Result<()> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        let port = listener.local_addr()?.port();
+        let yaml = format!("proxies:\n  - {{name: slow, type: socks5, server: 127.0.0.1, port: {port}, tls: true}}\n");
+        let imported: OmniImportResult = invoke_cli_raw("import", yaml.as_bytes()).await?;
+        let nodes = vec![imported.nodes[0].clone(); 41];
+        let start = std::time::Instant::now();
+        let results = crate::cmd::omni_batch_ping(nodes, Some("http://127.0.0.1/".to_owned()), None)
+            .await
+            .map_err(|err| anyhow::anyhow!(err.detail))?;
+        assert!(start.elapsed() >= std::time::Duration::from_secs(29));
+        assert_eq!(results.len(), 41);
+        assert!(results.iter().all(|result| !result.healthy));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn rust_bridge_invokes_go_omnicore_cli_end_to_end() -> anyhow::Result<()> {
@@ -553,6 +661,8 @@ mod tests {
                 bridge: None,
                 prefer_xray_direct: false,
                 enable_udp: false,
+                block_quic: false,
+                allow_insecure_tls: false,
             },
         )
         .await?;
@@ -590,6 +700,7 @@ mod tests {
             per_app_mode: "off".to_owned(),
             per_app_packages: Vec::new(),
             enable_udp: false,
+            allow_insecure_tls: false,
         };
         let sealed: SealResp = invoke_cli_json(
             "sync-seal",

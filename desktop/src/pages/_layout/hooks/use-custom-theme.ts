@@ -7,7 +7,13 @@ import { Theme as TauriOsTheme } from '@tauri-apps/api/window'
 import { useEffect, useMemo } from 'react'
 
 import { useVerge } from '@/hooks/use-verge'
-import { defaultDarkTheme, defaultTheme } from '@/pages/_theme'
+import {
+  ceramicSurfaces,
+  defaultDarkTheme,
+  defaultTheme,
+  MONO_FONT_FAMILY,
+  obsidianSurfaces,
+} from '@/pages/_theme'
 import { useSetThemeMode, useThemeMode } from '@/services/states'
 
 const CSS_INJECTION_SCOPE_ROOT = '[data-css-injection-root]'
@@ -62,6 +68,24 @@ ${css}
   return scopedBlock
 }
 
+function buildShadows(isDark: boolean): Shadows {
+  const s1 = isDark
+    ? '0 2px 10px rgba(0, 0, 0, 0.35)'
+    : '0 2px 10px rgba(17, 22, 29, 0.06)'
+  const s2 = isDark
+    ? '0 8px 24px rgba(0, 0, 0, 0.45)'
+    : '0 8px 24px rgba(17, 22, 29, 0.1)'
+  const s3 = isDark
+    ? '0 14px 36px rgba(0, 0, 0, 0.56)'
+    : '0 14px 36px rgba(17, 22, 29, 0.14)'
+  return Array.from({ length: 25 }, (_, i) => {
+    if (i === 0) return 'none'
+    if (i <= 2) return s1
+    if (i <= 6) return s2
+    return s3
+  }) as Shadows
+}
+
 /**
  * custom theme
  */
@@ -69,7 +93,8 @@ export const useCustomTheme = () => {
   const appWindow: WebviewWindow = useMemo(() => getCurrentWebviewWindow(), [])
   const { verge } = useVerge()
   const { theme_mode, theme_setting } = verge ?? {}
-  const mode = useThemeMode()
+  const rawMode = useThemeMode()
+  const mode = rawMode ?? 'dark'
   const setMode = useSetThemeMode()
   const userBackgroundImage = theme_setting?.background_image || ''
   const hasUserBackground = !!userBackgroundImage
@@ -77,6 +102,8 @@ export const useCustomTheme = () => {
   useEffect(() => {
     if (theme_mode === 'light' || theme_mode === 'dark') {
       setMode(theme_mode)
+    } else if (theme_mode === undefined) {
+      setMode('dark')
     }
   }, [theme_mode, setMode])
 
@@ -143,7 +170,10 @@ export const useCustomTheme = () => {
 
   const theme = useMemo(() => {
     const setting = theme_setting || {}
-    const dt = mode === 'light' ? defaultTheme : defaultDarkTheme
+    const isDark = mode !== 'light'
+    const dt = isDark ? defaultDarkTheme : defaultTheme
+    const surfaces = isDark ? obsidianSurfaces : ceramicSurfaces
+    const shadows = buildShadows(isDark)
     let muiTheme: MuiTheme
 
     try {
@@ -151,28 +181,125 @@ export const useCustomTheme = () => {
         breakpoints: {
           values: { xs: 0, sm: 650, md: 900, lg: 1200, xl: 1536 },
         },
+        shape: {
+          borderRadius: 10,
+        },
         palette: {
           mode,
-          primary: { main: setting.primary_color || dt.primary_color },
-          secondary: { main: setting.secondary_color || dt.secondary_color },
+          primary: {
+            main: setting.primary_color || dt.primary_color,
+            contrastText: isDark ? '#061510' : '#FFFFFF',
+          },
+          secondary: {
+            main: setting.secondary_color || dt.secondary_color,
+            contrastText: '#FFFFFF',
+          },
           info: { main: setting.info_color || dt.info_color },
           error: { main: setting.error_color || dt.error_color },
-          warning: { main: setting.warning_color || dt.warning_color },
-          success: { main: setting.success_color || dt.success_color },
+          warning: {
+            main: setting.warning_color || dt.warning_color,
+            contrastText: '#0B0E11',
+          },
+          success: {
+            main: setting.success_color || dt.success_color,
+            contrastText: isDark ? '#061510' : '#FFFFFF',
+          },
+          divider: surfaces.border,
           text: {
             primary: setting.primary_text || dt.primary_text,
             secondary: setting.secondary_text || dt.secondary_text,
           },
           background: {
-            paper: dt.background_color,
-            default: dt.background_color,
+            paper: surfaces.surface1,
+            default: surfaces.canvas,
           },
         },
-        shadows: Array(25).fill('none') as Shadows,
+        shadows,
         typography: {
           fontFamily: setting.font_family
             ? `${setting.font_family}, ${dt.font_family}`
             : dt.font_family,
+        },
+        components: {
+          MuiPaper: {
+            styleOverrides: {
+              root: {
+                backgroundImage: 'none',
+                borderColor: surfaces.border,
+              },
+            },
+          },
+          MuiButton: {
+            styleOverrides: {
+              root: {
+                textTransform: 'none',
+                fontWeight: 600,
+                borderRadius: 8,
+              },
+            },
+          },
+          MuiChip: {
+            styleOverrides: {
+              root: {
+                fontWeight: 600,
+              },
+            },
+          },
+          MuiOutlinedInput: {
+            styleOverrides: {
+              root: {
+                borderRadius: 8,
+                backgroundColor: isDark
+                  ? alpha(surfaces.canvas, 0.55)
+                  : surfaces.surface1,
+                '& .MuiOutlinedInput-notchedOutline': {
+                  borderColor: surfaces.borderStrong,
+                },
+                '&:hover .MuiOutlinedInput-notchedOutline': {
+                  borderColor: alpha(
+                    setting.primary_color || dt.primary_color,
+                    0.55,
+                  ),
+                },
+              },
+            },
+          },
+          MuiDialog: {
+            styleOverrides: {
+              paper: {
+                backgroundColor: surfaces.surface1,
+                border: `1px solid ${surfaces.borderStrong}`,
+                borderRadius: 12,
+              },
+            },
+          },
+          MuiPopover: {
+            styleOverrides: {
+              paper: {
+                backgroundColor: surfaces.surface1,
+                border: `1px solid ${surfaces.borderStrong}`,
+                borderRadius: 10,
+              },
+            },
+          },
+          MuiTooltip: {
+            styleOverrides: {
+              tooltip: {
+                backgroundColor: isDark ? surfaces.surface2 : '#1A212B',
+                color: '#EEF2F6',
+                border: `1px solid ${surfaces.borderStrong}`,
+                fontSize: 12,
+              },
+            },
+          },
+          MuiAlert: {
+            styleOverrides: {
+              root: {
+                borderRadius: 10,
+                border: `1px solid ${surfaces.border}`,
+              },
+            },
+          },
         },
       })
     } catch (e) {
@@ -191,8 +318,8 @@ export const useCustomTheme = () => {
           success: { main: dt.success_color },
           text: { primary: dt.primary_text, secondary: dt.secondary_text },
           background: {
-            paper: dt.background_color,
-            default: dt.background_color,
+            paper: surfaces.surface1,
+            default: surfaces.canvas,
           },
         },
         typography: { fontFamily: dt.font_family },
@@ -201,32 +328,38 @@ export const useCustomTheme = () => {
 
     const rootEle = document.documentElement
     if (rootEle) {
-      const backgroundColor = mode === 'light' ? '#ECECEC' : dt.background_color
-      const selectColor = mode === 'light' ? '#f5f5f5' : '#3E3E3E'
-      const scrollColor = mode === 'light' ? '#90939980' : '#555555'
-      const dividerColor =
-        mode === 'light' ? 'rgba(0, 0, 0, 0.06)' : 'rgba(255, 255, 255, 0.06)'
-      rootEle.style.setProperty('--divider-color', dividerColor)
-      rootEle.style.setProperty('--background-color', backgroundColor)
+      const selectColor = isDark
+        ? alpha(muiTheme.palette.primary.main, 0.24)
+        : alpha(muiTheme.palette.primary.main, 0.16)
+      const scrollColor = isDark
+        ? 'rgba(139, 152, 168, 0.28)'
+        : 'rgba(17, 22, 29, 0.2)'
+      rootEle.style.setProperty('--omni-canvas', surfaces.canvas)
+      rootEle.style.setProperty('--omni-surface-1', surfaces.surface1)
+      rootEle.style.setProperty('--omni-surface-2', surfaces.surface2)
+      rootEle.style.setProperty('--omni-border', surfaces.border)
+      rootEle.style.setProperty('--omni-border-strong', surfaces.borderStrong)
+      rootEle.style.setProperty('--omni-accent-signal', surfaces.accentSignal)
+      rootEle.style.setProperty('--omni-accent-exit', surfaces.accentExit)
+      rootEle.style.setProperty('--omni-accent-xray', surfaces.accentXray)
+      rootEle.style.setProperty('--omni-accent-danger', surfaces.accentDanger)
+      rootEle.style.setProperty('--omni-mono-font', MONO_FONT_FAMILY)
+      rootEle.style.setProperty(
+        '--omni-inner-highlight',
+        isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.8)',
+      )
+      rootEle.style.setProperty('--divider-color', surfaces.border)
+      rootEle.style.setProperty('--background-color', surfaces.canvas)
       rootEle.style.setProperty('--selection-color', selectColor)
       rootEle.style.setProperty('--scroller-color', scrollColor)
       rootEle.style.setProperty('--primary-main', muiTheme.palette.primary.main)
       rootEle.style.setProperty(
         '--background-color-alpha',
-        alpha(muiTheme.palette.primary.main, 0.1),
+        alpha(muiTheme.palette.primary.main, 0.12),
       )
-      rootEle.style.setProperty(
-        '--window-border-color',
-        mode === 'light' ? '#cccccc' : '#1E1E1E',
-      )
-      rootEle.style.setProperty(
-        '--scrollbar-bg',
-        mode === 'light' ? '#f1f1f1' : '#2E303D',
-      )
-      rootEle.style.setProperty(
-        '--scrollbar-thumb',
-        mode === 'light' ? '#c1c1c1' : '#555555',
-      )
+      rootEle.style.setProperty('--window-border-color', surfaces.borderStrong)
+      rootEle.style.setProperty('--scrollbar-bg', 'transparent')
+      rootEle.style.setProperty('--scrollbar-thumb', scrollColor)
       rootEle.style.setProperty(
         '--user-background-image',
         hasUserBackground ? `url('${userBackgroundImage}')` : 'none',
@@ -258,24 +391,23 @@ export const useCustomTheme = () => {
       }
       const effectiveInjectedCss = scopedCss ?? setting.css_injection ?? ''
       const globalStyles = `
-        /* 修复滚动条样式 */
         ::-webkit-scrollbar {
-          width: 8px;
-          height: 8px;
-          background-color: var(--scrollbar-bg);
+          width: 6px;
+          height: 6px;
+          background-color: transparent;
         }
         ::-webkit-scrollbar-thumb {
           background-color: var(--scrollbar-thumb);
-          border-radius: 4px;
+          border-radius: 999px;
         }
         ::-webkit-scrollbar-thumb:hover {
-          background-color: ${mode === 'light' ? '#a1a1a1' : '#666666'};
+          background-color: ${isDark ? 'rgba(139, 152, 168, 0.48)' : 'rgba(17, 22, 29, 0.36)'};
         }
 
-        /* 背景图处理 */
         body {
           font-family: ${dt.font_family};
-          background-color: var(--background-color);
+          background-color: var(--omni-canvas);
+          color: ${dt.primary_text};
           ${
             hasUserBackground
               ? `
@@ -290,20 +422,9 @@ export const useCustomTheme = () => {
           }
         }
 
-        /* 修复可能的白色边框 */
-        .MuiPaper-root {
-          border-color: var(--window-border-color) !important;
-        }
-
-        /* 确保模态框和对话框也使用暗色主题 */
-        .MuiDialog-paper {
-          background-color: ${mode === 'light' ? '#ffffff' : '#2E303D'} !important;
-        }
-
-        /* 移除可能的白色点或线条 */
-        * {
-          outline: none !important;
-          box-shadow: none !important;
+        :focus-visible {
+          outline: 2px solid var(--primary-main);
+          outline-offset: 2px;
         }
       `
 

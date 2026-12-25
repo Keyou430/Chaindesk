@@ -17,6 +17,7 @@ import type {
   OmniNode,
   OmniSavedExitProfile,
   OmniSignedRuleUpdateInput,
+  OmniStudioVaultSnapshot_Deserialize,
   OmniSyncPayload,
   OmniWebDavPullInput,
   OmniWebDavPushInput,
@@ -86,7 +87,8 @@ export const omniImportRemoteUrl = (
 export const omniBatchPing = (
   nodes: OmniNode[],
   targetUrl: string | null = null,
-) => commands.omniBatchPing(nodes, targetUrl)
+  allowInsecureTls: boolean | null = null,
+) => commands.omniBatchPing(nodes, targetUrl, allowInsecureTls)
 export const omniEncodeQrPng = (text: string) => commands.omniEncodeQrPng(text)
 export const omniDecodeQrImage = (imageBase64: string) =>
   commands.omniDecodeQrImage(imageBase64)
@@ -104,8 +106,22 @@ export const omniPreviewGuardedEnhance = (
   )
 export const omniPrecheckCandidateUnlock = (input: OmniCompileInput) =>
   commands.omniPrecheckCandidateUnlock(input)
+export const omniAuditEnvironment = (socksAddr: string | null = null) =>
+  commands.omniAuditEnvironment(socksAddr)
+export const omniRepairLegacyDnsConfig = () =>
+  commands.omniRepairLegacyDnsConfig()
 export const omniWinGetOptimizationStatus = () =>
   commands.omniWinGetOptimizationStatus()
+export const omniWinGetTunServiceStatus = () =>
+  commands.omniWinGetTunServiceStatus()
+export const omniWinInstallTunService = () =>
+  commands.omniWinInstallTunService()
+export const omniWinUninstallTunService = () =>
+  commands.omniWinUninstallTunService()
+export const omniWinDetectProxyConflicts = () =>
+  commands.omniWinDetectProxyConflicts()
+export const omniWinTakeoverProxyConflicts = () =>
+  commands.omniWinTakeoverProxyConflicts()
 export const omniWinFlushDns = () => commands.omniWinFlushDns()
 export const omniWinListUwpContainers = () =>
   commands.omniWinListUwpContainers()
@@ -124,6 +140,10 @@ export const omniSaveExitProfile = (
 ) => commands.omniSaveExitProfile(profile, setActive)
 export const omniDeleteSavedExit = (id: string) =>
   commands.omniDeleteSavedExit(id)
+export const omniLoadStudioVault = () => commands.omniLoadStudioVault()
+export const omniSaveStudioVault = (
+  snapshot: OmniStudioVaultSnapshot_Deserialize,
+) => commands.omniSaveStudioVault(snapshot)
 
 export type {
   RunningMode,

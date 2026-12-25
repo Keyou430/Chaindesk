@@ -441,6 +441,63 @@ impl CoreManager {
     /// Reload the Core from `path`, and replace the Core if it will not take it.
     #[tracing::instrument(skip_all, level = "info", fields(outcome = tracing::field::Empty))]
     async fn reload_or_restart(&self, path: &str) -> Result<()> {
+        if matches!(*self.get_running_mode(), RunningMode::NotRunning) {
+            return match self.restart_core_during_config_update().await {
+                Ok(_) => {
+                    tracing::Span::current().record("outcome", "started");
+                    Ok(())
+                }
+                Err(err) => {
+                    logging!(error, Type::Core, "Failed to start core: {err:#}");
+                    Err(err.context("failed to apply the configuration"))
+                }
+            };
+        }
+
+        #[cfg(windows)]
+        {
+            let want_tun_service = crate::core::omni_tun::is_controlled_tun_active()
+                && !crate::core::runstate::RUN_STATE.state().is_admin
+                && crate::core::omni_tun_service::is_service_ready_cached();
+            let currently_tun_service = crate::core::omni_tun_service::is_hosting_core();
+            if want_tun_service != currently_tun_service {
+                return match self.restart_core_during_config_update().await {
+                    Ok(_) => {
+                        tracing::Span::current().record("outcome", "restarted");
+                        Ok(())
+                    }
+                    Err(err) => {
+                        logging!(error, Type::Core, "Failed to switch core owner for TUN: {err:#}");
+                        Err(err.context("failed to apply the configuration"))
+                    }
+                };
+            }
+            if want_tun_service && currently_tun_service {
+                let staged_result = async {
+                    let yaml = std::fs::read_to_string(path)?;
+                    crate::core::omni_tun_service::stage_config(&yaml).await
+                }
+                .await;
+                if let Ok(staged) = staged_result
+                    && let Ok(staged_str) = dirs::path_to_str(&staged)
+                    && self.reload_config(staged_str).await.is_ok()
+                {
+                    tracing::Span::current().record("outcome", "reloaded");
+                    return Ok(());
+                }
+                return match self.restart_core_during_config_update().await {
+                    Ok(_) => {
+                        tracing::Span::current().record("outcome", "restarted");
+                        Ok(())
+                    }
+                    Err(err) => {
+                        logging!(error, Type::Core, "Failed to restart service-hosted core: {err:#}");
+                        Err(err.context("failed to apply the configuration"))
+                    }
+                };
+            }
+        }
+
         let Err(err) = self.reload_config(path).await else {
             tracing::Span::current().record("outcome", "reloaded");
             return Ok(());

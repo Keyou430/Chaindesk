@@ -12,11 +12,14 @@ pub mod manager;
 #[cfg(target_os = "macos")]
 pub mod network_watch;
 pub mod notify;
+pub(crate) mod omni_audit;
+pub(crate) mod omni_conflict;
 pub(crate) mod omni_enhance;
 pub(crate) mod omni_precheck;
 pub(crate) mod omni_session;
 mod omni_session_transaction;
 pub(crate) mod omni_tun;
+pub(crate) mod omni_tun_service;
 pub(crate) mod omnicore_bridge;
 pub(crate) mod owner_identity;
 #[cfg(windows)]

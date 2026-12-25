@@ -106,11 +106,11 @@ pub(crate) fn initialize() -> Result<()> {
             rules: [
                 PinnedFile::open(
                     &root.join("resources/rules/geoip.dat"),
-                    "90b78ab861c1cdc3f871f305f9ceedfb8d6d6329e3a40295e6773e057297384c",
+                    "d4ec4c5e5d5a38c1399964ea9fd8c94288426a3b31b483904b67819fc07f4466",
                 )?,
                 PinnedFile::open(
                     &root.join("resources/rules/geosite.dat"),
-                    "85073a00a3c3eb80ac76b97df2f97f7dab00cb36c8b5e7ed2354cbd016f8b088",
+                    "55c0ff0bb7a75de661de7a30984ece344d9c7840a37a92893b59af9f4baed280",
                 )?,
             ],
         })
@@ -148,14 +148,17 @@ pub(crate) fn locate_verified_xray() -> Result<PathBuf> {
             }
         }
     }
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    for candidate in [
-        manifest_dir.join("resources").join("xray.exe"),
-        manifest_dir.join("core").join("xray.exe"),
-    ] {
-        if candidate.is_file() {
-            verify_file(&candidate, XRAY_SHA256)?;
-            return Ok(candidate);
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        for candidate in [
+            manifest_dir.join("resources").join("xray.exe"),
+            manifest_dir.join("core").join("xray.exe"),
+        ] {
+            if candidate.is_file() {
+                verify_file(&candidate, XRAY_SHA256)?;
+                return Ok(candidate);
+            }
         }
     }
     bail!("XRAY_BINARY_NOT_FOUND")

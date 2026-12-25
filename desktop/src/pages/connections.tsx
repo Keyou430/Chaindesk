@@ -187,11 +187,11 @@ const ConnectionsPage = () => {
       }}
       header={
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-          <Box sx={{ mx: 1 }}>
+          <Box className="omni-mono" sx={{ mx: 1, fontSize: 13 }}>
             {t('shared.labels.downloaded')}:{' '}
             {parseTraffic(traffic?.downTotal || 0)}
           </Box>
-          <Box sx={{ mx: 1 }}>
+          <Box className="omni-mono" sx={{ mx: 1, fontSize: 13 }}>
             {t('shared.labels.uploaded')}: {parseTraffic(traffic?.upTotal || 0)}
           </Box>
           <IconButton

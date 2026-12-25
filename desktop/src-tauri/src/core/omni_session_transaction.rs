@@ -38,6 +38,24 @@ pub(super) struct ConnectionAttempt<'a> {
 }
 
 impl ConnectionAttempt<'_> {
+    pub async fn check_working_path<F, P>(&self, deadline: Instant, mut probe: F) -> Result<bool>
+    where
+        F: FnMut() -> P,
+        P: std::future::Future<Output = Result<()>>,
+    {
+        // 预探测和重试等待也占用会话锁，必须共用连接预算并及时响应断开。
+        tokio::select! {
+            biased;
+            _ = self.token.cancelled() => bail!("OMNI_CONNECTION_CANCELLED"),
+            _ = tokio::time::sleep_until(deadline) => bail!("OMNI_CONNECTION_TIMEOUT"),
+            healthy = async {
+                if probe().await.is_ok() { return true; }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                probe().await.is_ok()
+            } => Ok(healthy),
+        }
+    }
+
     pub async fn acquire<'a>(
         &self,
         operation: &'a tokio::sync::Mutex<()>,
@@ -108,6 +126,78 @@ pub(super) async fn run_transaction(
 mod tests {
     use super::*;
     use std::future::pending;
+
+    #[tokio::test(start_paused = true)]
+    async fn preflight_only_requests_reconnection_after_both_probes_fail() {
+        for successful_probe in [Some(1), Some(2), None] {
+            let control = ConnectionControl::default();
+            let attempt = control.begin().unwrap();
+            let mut calls = 0;
+            let healthy = attempt
+                .check_working_path(Instant::now() + Duration::from_secs(40), || {
+                    calls += 1;
+                    std::future::ready(if Some(calls) == successful_probe {
+                        Ok(())
+                    } else {
+                        Err(anyhow::anyhow!("probe failed"))
+                    })
+                })
+                .await
+                .unwrap();
+            assert_eq!(healthy, successful_probe.is_some());
+            assert_eq!(calls, if successful_probe == Some(1) { 1 } else { 2 });
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn preflight_cancellation_interrupts_a_pending_probe_and_releases_the_operation() {
+        let mutex = tokio::sync::Mutex::new(());
+        let control = ConnectionControl::default();
+        let attempt = control.begin().unwrap();
+        let guard = attempt
+            .acquire(&mutex, Instant::now() + Duration::from_secs(40))
+            .await
+            .unwrap();
+        let check = attempt.check_working_path(Instant::now() + Duration::from_secs(40), pending::<Result<()>>);
+        let cancel = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            control.cancel();
+        };
+        let (result, ()) = tokio::join!(tokio::time::timeout(Duration::from_secs(3), check), cancel);
+        assert!(matches!(result, Ok(Err(error)) if error.to_string() == "OMNI_CONNECTION_CANCELLED"));
+        drop(guard);
+        assert!(mutex.try_lock().is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn preflight_deadline_includes_both_probes_and_the_retry_wait() {
+        let control = ConnectionControl::default();
+        let attempt = control.begin().unwrap();
+        let started = Instant::now();
+        let result = attempt
+            .check_working_path(started + Duration::from_secs(10), || async {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                bail!("probe failed")
+            })
+            .await;
+        assert!(matches!(result, Err(error) if error.to_string() == "OMNI_CONNECTION_TIMEOUT"));
+        assert_eq!(started.elapsed(), Duration::from_secs(10));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn preflight_cancellation_interrupts_the_retry_wait() {
+        let control = ConnectionControl::default();
+        let attempt = control.begin().unwrap();
+        let check = attempt.check_working_path(Instant::now() + Duration::from_secs(40), || async {
+            bail!("probe failed")
+        });
+        let cancel = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            control.cancel();
+        };
+        let (result, ()) = tokio::join!(check, cancel);
+        assert!(matches!(result, Err(error) if error.to_string() == "OMNI_CONNECTION_CANCELLED"));
+    }
 
     #[test]
     fn replacing_or_disconnecting_a_mode_revokes_the_previous_runtime_lease() {

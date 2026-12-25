@@ -1,4 +1,4 @@
-## OmniProxy (development)
+## OmniProxy 2.5.10 (Windows)
 
 - Windows：新增连接超时与取消、工作链路复检，以及切换失败后的已验证连接恢复。
 - Windows：修复混合链路重复串联和不支持协议被错误交给 Xray 的问题。

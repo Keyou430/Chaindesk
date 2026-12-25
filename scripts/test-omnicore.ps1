@@ -19,6 +19,12 @@ try {
     & $GoExe -C (Join-Path $OmniRoot 'core') build -modfile $moduleFile -mod=readonly -trimpath -ldflags "-s -w" -o $binOut ./cmd/omnicore-cli
     if ($LASTEXITCODE -ne 0) { throw 'omnicore-cli build failed' }
     Write-Host "Built omnicore-cli.exe: $((Get-Item $binOut).Length) bytes"
+
+    Write-Host "=== Building omniproxy-service.exe for Desktop ==="
+    $svcBinOut = Join-Path $OmniRoot 'desktop\src-tauri\resources\omniproxy-service.exe'
+    & $GoExe -C (Join-Path $OmniRoot 'core') build -modfile $moduleFile -mod=readonly -trimpath -ldflags "-s -w" -o $svcBinOut ./cmd/omniproxy-service
+    if ($LASTEXITCODE -ne 0) { throw 'omniproxy-service build failed' }
+    Write-Host "Built omniproxy-service.exe: $((Get-Item $svcBinOut).Length) bytes"
 } finally {
     if (Test-Path $patchedRoot) {
         Remove-Item -Recurse -Force $patchedRoot -ErrorAction SilentlyContinue

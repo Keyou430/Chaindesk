@@ -133,7 +133,14 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             cmd::omni_decode_qr_image,
             cmd::omni_preview_guarded_enhance,
             cmd::omni_precheck_candidate_unlock,
+            cmd::omni_audit_environment,
+            cmd::omni_repair_legacy_dns_config,
             cmd::omni_win_get_optimization_status,
+            cmd::omni_win_get_tun_service_status,
+            cmd::omni_win_install_tun_service,
+            cmd::omni_win_uninstall_tun_service,
+            cmd::omni_win_detect_proxy_conflicts,
+            cmd::omni_win_takeover_proxy_conflicts,
             cmd::omni_win_flush_dns,
             cmd::omni_win_list_uwp_containers,
             cmd::omni_win_set_uwp_loopback,
@@ -143,6 +150,8 @@ pub fn builder() -> tauri_specta::Builder<tauri::Wry> {
             cmd::omni_load_saved_exits,
             cmd::omni_save_exit_profile,
             cmd::omni_delete_saved_exit,
+            cmd::omni_load_studio_vault,
+            cmd::omni_save_studio_vault,
         ])
         .error_handling(tauri_specta::ErrorHandlingMode::Throw)
         .dangerously_cast_bigints_to_number()

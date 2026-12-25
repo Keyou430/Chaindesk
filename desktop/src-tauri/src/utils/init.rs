@@ -330,20 +330,19 @@ async fn migrate_legacy_macos_logs() -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn init_dns_config() -> Result<()> {
+pub fn default_dns_config_mapping() -> serde_yaml_ng::Mapping {
     use serde_yaml_ng::Value;
 
     let dns_config = serde_yaml_ng::Mapping::from_iter([
         ("enable".into(), Value::Bool(true)),
-        // Must match the frontend default used for authoritative `dns.ipv6`.
-        ("ipv6".into(), Value::Bool(true)),
+        ("ipv6".into(), Value::Bool(false)),
         ("listen".into(), Value::String(":53".into())),
         ("enhanced-mode".into(), Value::String("fake-ip".into())),
         ("fake-ip-range".into(), Value::String("198.18.0.1/16".into())),
         ("fake-ip-range6".into(), Value::String("fdfe:dcba:9876::1/64".into())),
         ("fake-ip-filter-mode".into(), Value::String("blacklist".into())),
         ("prefer-h3".into(), Value::Bool(false)),
-        ("respect-rules".into(), Value::Bool(false)),
+        ("respect-rules".into(), Value::Bool(true)),
         ("use-hosts".into(), Value::Bool(false)),
         ("use-system-hosts".into(), Value::Bool(false)),
         (
@@ -354,7 +353,6 @@ pub(super) async fn init_dns_config() -> Result<()> {
                 Value::String("*.arpa".into()),
                 Value::String("time.*.com".into()),
                 Value::String("ntp.*.com".into()),
-                Value::String("time.*.com".into()),
                 Value::String("+.market.xiaomi.com".into()),
                 Value::String("localhost.ptlogin2.qq.com".into()),
                 Value::String("*.msftncsi.com".into()),
@@ -364,28 +362,42 @@ pub(super) async fn init_dns_config() -> Result<()> {
         (
             "default-nameserver".into(),
             Value::Sequence(vec![
-                Value::String("system".into()),
-                Value::String("223.6.6.6".into()),
-                Value::String("8.8.8.8".into()),
-                Value::String("2400:3200::1".into()),
-                Value::String("2001:4860:4860::8888".into()),
+                Value::String("223.5.5.5".into()),
+                Value::String("119.29.29.29".into()),
             ]),
         ),
         (
             "nameserver".into(),
             Value::Sequence(vec![
-                Value::String("8.8.8.8".into()),
-                Value::String("https://doh.pub/dns-query".into()),
-                Value::String("https://dns.alidns.com/dns-query".into()),
+                Value::String("https://1.1.1.1/dns-query".into()),
+                Value::String("https://8.8.8.8/dns-query".into()),
             ]),
         ),
         ("fallback".into(), Value::Sequence(vec![])),
         (
             "nameserver-policy".into(),
-            Value::Mapping(serde_yaml_ng::Mapping::new()),
+            Value::Mapping(serde_yaml_ng::Mapping::from_iter([(
+                Value::String("geosite:cn".into()),
+                Value::Sequence(vec![
+                    Value::String("https://dns.alidns.com/dns-query#DIRECT".into()),
+                    Value::String("https://doh.pub/dns-query#DIRECT".into()),
+                ]),
+            )])),
         ),
-        ("proxy-server-nameserver".into(), Value::Sequence(vec![])),
-        ("direct-nameserver".into(), Value::Sequence(vec![])),
+        (
+            "proxy-server-nameserver".into(),
+            Value::Sequence(vec![
+                Value::String("223.5.5.5".into()),
+                Value::String("119.29.29.29".into()),
+            ]),
+        ),
+        (
+            "direct-nameserver".into(),
+            Value::Sequence(vec![
+                Value::String("https://dns.alidns.com/dns-query#DIRECT".into()),
+                Value::String("https://doh.pub/dns-query#DIRECT".into()),
+            ]),
+        ),
         ("direct-nameserver-follow-policy".into(), Value::Bool(false)),
         (
             "fallback-filter".into(),
@@ -411,11 +423,94 @@ pub(super) async fn init_dns_config() -> Result<()> {
         ),
     ]);
 
-    let default_dns_config = serde_yaml_ng::Mapping::from_iter([
+    serde_yaml_ng::Mapping::from_iter([
         ("dns".into(), Value::Mapping(dns_config)),
         ("hosts".into(), Value::Mapping(serde_yaml_ng::Mapping::new())),
-    ]);
+    ])
+}
 
+pub fn is_legacy_leaking_dns_config(root: &serde_yaml_ng::Mapping) -> bool {
+    use serde_yaml_ng::Value;
+
+    let dns = root
+        .get("dns")
+        .and_then(Value::as_mapping)
+        .unwrap_or(root);
+    if dns.get("ipv6").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if dns.get("respect-rules").and_then(Value::as_bool) != Some(true) {
+        return true;
+    }
+    if let Some(nameservers) = dns.get("nameserver").and_then(Value::as_sequence) {
+        for item in nameservers {
+            if let Some(s) = item.as_str() {
+                let lower = s.trim().to_ascii_lowercase();
+                if lower == "system"
+                    || lower.contains("doh.pub")
+                    || lower.contains("alidns")
+                    || lower.contains("223.5.5.5")
+                    || lower.contains("223.6.6.6")
+                    || lower.contains("119.29.29.29")
+                    || lower.contains("114.114.114.114")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(defaults) = dns.get("default-nameserver").and_then(Value::as_sequence) {
+        for item in defaults {
+            if let Some(s) = item.as_str() {
+                let lower = s.trim().to_ascii_lowercase();
+                if lower == "system" {
+                    return true;
+                }
+                if !lower.starts_with("https://")
+                    && !lower.starts_with("tls://")
+                    && (lower.contains("2400:") || lower.contains("2001:") || lower.matches(':').count() >= 2)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+pub async fn inspect_dns_config_is_legacy() -> bool {
+    let Ok(app_dir) = dirs::app_home_dir() else {
+        return false;
+    };
+    let dns_path = app_dir.join(constants::files::DNS_CONFIG);
+    if !dns_path.exists() {
+        return false;
+    }
+    let Ok(mapping) = help::read_mapping(&dns_path).await else {
+        return false;
+    };
+    is_legacy_leaking_dns_config(&mapping)
+}
+
+pub async fn repair_legacy_dns_config() -> Result<bool> {
+    let app_dir = dirs::app_home_dir()?;
+    let dns_path = app_dir.join(constants::files::DNS_CONFIG);
+    if !dns_path.exists() {
+        help::save_yaml(&dns_path, &default_dns_config_mapping(), Some("# Clash Verge DNS Config")).await?;
+        return Ok(true);
+    }
+    let current = help::read_mapping(&dns_path).await?;
+    if !is_legacy_leaking_dns_config(&current) {
+        return Ok(false);
+    }
+    let backup_path = app_dir.join(format!("{}.bak", constants::files::DNS_CONFIG));
+    let _ = fs::copy(&dns_path, &backup_path).await;
+    help::save_yaml(&dns_path, &default_dns_config_mapping(), Some("# Clash Verge DNS Config")).await?;
+    Ok(true)
+}
+
+pub(super) async fn init_dns_config() -> Result<()> {
+    let default_dns_config = default_dns_config_mapping();
     let app_dir = dirs::app_home_dir()?;
     let dns_path = app_dir.join(constants::files::DNS_CONFIG);
 

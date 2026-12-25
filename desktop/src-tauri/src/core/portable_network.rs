@@ -4,7 +4,7 @@ use windows_sys::Win32::{
     NetworkManagement::IpHelper::{
         CancelMibChangeNotify2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE, NotifyIpInterfaceChange,
     },
-    Networking::WinSock::AF_UNSPEC,
+    Networking::WinSock::AF_INET,
 };
 
 pub(crate) struct NetworkWatch {
@@ -28,7 +28,7 @@ impl NetworkWatch {
         let mut handle = std::ptr::null_mut();
         let status = unsafe {
             NotifyIpInterfaceChange(
-                AF_UNSPEC,
+                AF_INET,
                 Some(on_change),
                 (changed.as_ref() as *const AtomicBool).cast(),
                 false,

@@ -1,10 +1,20 @@
 use super::{ExitAuthentication, ExitEndpoint, FrontNode, RulePreset, failure};
 use anyhow::Result;
 use serde_yaml_ng::{Mapping, Value};
+use std::sync::LazyLock;
 
 pub(crate) const FRONT_GROUP: &str = "CHAIN_DESK_FRONT";
 pub(crate) const EXIT_GROUP: &str = "CHAIN_DESK_EXIT";
 pub(crate) const EXIT_NODE: &str = "CHAIN_DESK_FIXED_EXIT";
+
+static PINNED_PROXY_DOMAIN_SUFFIXES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../../../../../core/chain/pinned_domains.json"))
+        .expect("embedded core/chain/pinned_domains.json must be a valid JSON string array")
+});
+
+pub fn pinned_proxy_domain_suffixes() -> &'static [String] {
+    &PINNED_PROXY_DOMAIN_SUFFIXES
+}
 
 pub(crate) fn front_probe(mut chain: Mapping) -> Mapping {
     if let Some(proxies) = chain.get_mut("proxies").and_then(Value::as_sequence_mut) {
@@ -83,18 +93,8 @@ pub(crate) fn build(
             ("proxies".into(), Value::Sequence(vec![child.into()])),
         ]))
     };
-    let mut rules = [
-        "DOMAIN,localhost,DIRECT",
-        "DOMAIN-SUFFIX,local,DIRECT",
-        "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
-        "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
-        "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
-        "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
-        "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
-    ]
-    .into_iter()
-    .map(Value::from)
-    .collect::<Vec<_>>();
+    let mut rules = Vec::<Value>::new();
+    rules.push("NETWORK,udp,REJECT".into());
     for host in [
         "www.gstatic.com",
         "cp.cloudflare.com",
@@ -103,15 +103,38 @@ pub(crate) fn build(
     ] {
         rules.push(format!("DOMAIN,{host},{EXIT_GROUP}").into());
     }
+    for domain in pinned_proxy_domain_suffixes() {
+        rules.push(format!("DOMAIN-SUFFIX,{domain},{EXIT_GROUP}").into());
+    }
+    rules.extend(
+        [
+            "DOMAIN,localhost,DIRECT",
+            "DOMAIN-SUFFIX,local,DIRECT",
+            "IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,10.0.0.0/8,DIRECT,no-resolve",
+            "IP-CIDR,172.16.0.0/12,DIRECT,no-resolve",
+            "IP-CIDR,192.168.0.0/16,DIRECT,no-resolve",
+            "IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
+        ]
+        .into_iter()
+        .map(Value::from),
+    );
     if matches!(preset, RulePreset::ChinaDirect) {
         rules.extend(["GEOSITE,cn,DIRECT".into(), "GEOIP,CN,DIRECT,no-resolve".into()]);
     }
     rules.push(format!("MATCH,{EXIT_GROUP}").into());
+    let overseas_doh = Value::Sequence(vec![
+        format!("https://1.1.1.1/dns-query#{EXIT_GROUP}").into(),
+        format!("https://8.8.8.8/dns-query#{EXIT_GROUP}").into(),
+    ]);
     let mut dns = Mapping::from_iter([
         ("enable".into(), true.into()),
         ("enhanced-mode".into(), "redir-host".into()),
         ("ipv6".into(), false.into()),
         ("prefer-h3".into(), false.into()),
+        ("respect-rules".into(), true.into()),
+        ("use-hosts".into(), false.into()),
+        ("use-system-hosts".into(), false.into()),
         (
             "default-nameserver".into(),
             Value::Sequence(vec!["223.5.5.5".into(), "119.29.29.29".into()]),
@@ -120,23 +143,21 @@ pub(crate) fn build(
             "proxy-server-nameserver".into(),
             Value::Sequence(vec!["223.5.5.5".into(), "119.29.29.29".into()]),
         ),
-        (
-            "direct-nameserver".into(),
-            Value::Sequence(vec!["https://dns.alidns.com/dns-query#DIRECT".into()]),
-        ),
-        (
-            "nameserver".into(),
-            Value::Sequence(vec![format!("https://1.1.1.1/dns-query#{EXIT_GROUP}").into()]),
-        ),
+        ("nameserver".into(), overseas_doh.clone()),
     ]);
     if matches!(preset, RulePreset::ChinaDirect) {
-        dns.insert(
-            "nameserver-policy".into(),
-            Value::Mapping(Mapping::from_iter([(
-                "geosite:cn".into(),
-                Value::Sequence(vec!["https://dns.alidns.com/dns-query#DIRECT".into()]),
-            )])),
-        );
+        let direct_doh = Value::Sequence(vec![
+            "https://dns.alidns.com/dns-query#DIRECT".into(),
+            "https://doh.pub/dns-query#DIRECT".into(),
+        ]);
+        dns.insert("direct-nameserver".into(), direct_doh.clone());
+        dns.insert("direct-nameserver-follow-policy".into(), false.into());
+        let mut policy = Mapping::new();
+        for domain in pinned_proxy_domain_suffixes() {
+            policy.insert(format!("+.{domain}").into(), overseas_doh.clone());
+        }
+        policy.insert("geosite:cn".into(), direct_doh);
+        dns.insert("nameserver-policy".into(), Value::Mapping(policy));
     }
     Ok(Mapping::from_iter([
         ("mixed-port".into(), mixed_port.into()),
@@ -152,6 +173,10 @@ pub(crate) fn build(
             Value::Mapping(Mapping::from_iter([("enable".into(), false.into())])),
         ),
         ("dns".into(), Value::Mapping(dns)),
+        (
+            "sniffer".into(),
+            Value::Mapping(crate::core::omni_tun::default_sniffer_mapping()),
+        ),
         (
             "proxies".into(),
             Value::Sequence(vec![Value::Mapping(node), Value::Mapping(exit)]),
@@ -223,6 +248,32 @@ mod tests {
             .validate()
             .is_err()
         );
+
+        let all_rules = generated["rules"]
+            .as_sequence()
+            .ok_or_else(|| anyhow::anyhow!("missing rules"))?;
+        assert_eq!(all_rules[0], Value::from("NETWORK,udp,REJECT"));
+        assert_eq!(generated["dns"]["respect-rules"], Value::Bool(true));
+        assert_eq!(generated["sniffer"]["enable"], Value::Bool(true));
+        assert!(!generated["dns"].as_mapping().expect("dns map").contains_key("direct-nameserver"));
+        assert!(!generated["dns"].as_mapping().expect("dns map").contains_key("nameserver-policy"));
+
+        let china = build(&imported.nodes[0], &endpoint, &auth, RulePreset::ChinaDirect, 7897)?;
+        let china_rules = china["rules"]
+            .as_sequence()
+            .ok_or_else(|| anyhow::anyhow!("missing china rules"))?;
+        let pos = |rule: &str| china_rules.iter().position(|item| item.as_str() == Some(rule));
+        let cn_pos = pos("GEOSITE,cn,DIRECT").ok_or_else(|| anyhow::anyhow!("missing GEOSITE,cn,DIRECT"))?;
+        for pinned in [
+            "DOMAIN-SUFFIX,browserleaks.com,CHAIN_DESK_EXIT",
+            "DOMAIN-SUFFIX,ipleak.net,CHAIN_DESK_EXIT",
+            "DOMAIN-SUFFIX,openai.com,CHAIN_DESK_EXIT",
+            "DOMAIN-SUFFIX,anthropic.com,CHAIN_DESK_EXIT",
+        ] {
+            let p = pos(pinned).ok_or_else(|| anyhow::anyhow!("missing pinned rule {pinned}"))?;
+            assert!(p < cn_pos, "{pinned} must precede GEOSITE,cn,DIRECT");
+        }
+        assert!(china["dns"]["nameserver-policy"].as_mapping().is_some());
         Ok(())
     }
 }

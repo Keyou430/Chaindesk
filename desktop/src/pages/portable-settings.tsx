@@ -13,7 +13,7 @@ import {
   Switch,
   Typography,
 } from '@mui/material'
-import { useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { LogLevel } from 'tauri-plugin-mihomo-api'
 
@@ -32,6 +32,11 @@ import {
 } from '@/services/cmds'
 import { supportedLanguages } from '@/services/i18n'
 import { showNotice } from '@/services/notice-service'
+import {
+  readMinimalNavPreference,
+  subscribeMinimalNavPreference,
+  writeMinimalNavPreference,
+} from '@/utils/nav-preferences'
 
 const languageOptions = supportedLanguages.map((code) => {
   const labels: Record<string, string> = {
@@ -59,6 +64,11 @@ const PortableSettingsPage = () => {
   const { clash, version, patchClash, mutateClash } = useClash()
   const displayedMixedPort = useDisplayedMixedPort()
   const portDialogRef = useRef<DialogRef>(null)
+  const [minimalNav, setMinimalNav] = useState<boolean>(
+    readMinimalNavPreference,
+  )
+
+  useEffect(() => subscribeMinimalNavPreference(setMinimalNav), [])
 
   const onError = (err: Error) => showNotice.error(err)
   const onChangeVerge = (patch: Partial<IVergeConfig>) => {
@@ -103,7 +113,7 @@ const PortableSettingsPage = () => {
             label={t('settings.components.verge.basic.fields.themeMode')}
           >
             <GuardState
-              value={verge?.theme_mode}
+              value={verge?.theme_mode ?? 'dark'}
               onCatch={onError}
               onChange={(v) => onChangeVerge({ theme_mode: v })}
               onGuard={(v) => patchVerge({ theme_mode: v })}
@@ -112,14 +122,25 @@ const PortableSettingsPage = () => {
             </GuardState>
           </SettingItem>
 
-          <SettingItem label="折叠左侧导航栏">
+          <SettingItem label="折叠为窄轨导航栏">
             <Switch
               size="small"
-              checked={Boolean(verge?.collapse_navbar)}
+              checked={verge?.collapse_navbar ?? true}
               onChange={(_, checked) => {
                 onChangeVerge({ collapse_navbar: checked })
                 void patchVerge({ collapse_navbar: checked }).catch(onError)
               }}
+            />
+          </SettingItem>
+
+          <SettingItem
+            label="极简侧栏模式"
+            secondary="隐藏旧版“代理 / 订阅 / 解锁”独立页面，所有高频操作聚焦在光学链路控制台"
+          >
+            <Switch
+              size="small"
+              checked={minimalNav}
+              onChange={(_, checked) => writeMinimalNavPreference(checked)}
             />
           </SettingItem>
 
@@ -152,12 +173,14 @@ const PortableSettingsPage = () => {
                 size="small"
                 color="primary"
                 variant="outlined"
+                className="omni-mono"
                 label={`Mihomo ${version || 'v1.19.33'}`}
               />
               <Chip
                 size="small"
                 color="secondary"
                 variant="outlined"
+                className="omni-mono"
                 label="Xray-core v26.11.9"
               />
             </Stack>
@@ -165,7 +188,11 @@ const PortableSettingsPage = () => {
 
           <SettingItem label="本地混合代理监听端口 (HTTP + SOCKS5)">
             <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-              <Typography variant="body2" sx={{ fontWeight: 600 }}>
+              <Typography
+                variant="body2"
+                className="omni-mono"
+                sx={{ fontWeight: 700 }}
+              >
                 127.0.0.1:{displayedMixedPort}
               </Typography>
               <Button
@@ -173,7 +200,6 @@ const PortableSettingsPage = () => {
                 variant="outlined"
                 startIcon={<TuneRoundedIcon fontSize="small" />}
                 onClick={() => portDialogRef.current?.open()}
-                sx={{ borderRadius: 1.5, textTransform: 'none' }}
               >
                 修改端口
               </Button>
@@ -215,7 +241,7 @@ const PortableSettingsPage = () => {
           elevation={0}
           sx={{
             p: 2,
-            borderRadius: 2,
+            borderRadius: 2.5,
             border: '1px solid',
             borderColor: 'divider',
           }}
@@ -224,13 +250,12 @@ const PortableSettingsPage = () => {
             <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
               便携数据目录与系统诊断工具
             </Typography>
-            <Stack direction="row" spacing={1.25} sx={{ flexWrap: 'wrap' }}>
+            <Stack direction="row" spacing={1.25} sx={{ flexWrap: 'wrap', rowGap: 1 }}>
               <Button
                 size="small"
                 variant="outlined"
                 startIcon={<FolderOpenRoundedIcon />}
                 onClick={() => void openAppDir()}
-                sx={{ borderRadius: 2, textTransform: 'none' }}
               >
                 打开便携配置目录 (data)
               </Button>
@@ -239,7 +264,6 @@ const PortableSettingsPage = () => {
                 variant="outlined"
                 startIcon={<ReceiptLongRoundedIcon />}
                 onClick={() => void openLogsDir()}
-                sx={{ borderRadius: 2, textTransform: 'none' }}
               >
                 打开运行日志目录 (logs)
               </Button>
@@ -256,7 +280,6 @@ const PortableSettingsPage = () => {
                     )
                     .catch(onError)
                 }}
-                sx={{ borderRadius: 2, textTransform: 'none' }}
               >
                 秒刷系统 DNS 缓存
               </Button>
@@ -264,7 +287,7 @@ const PortableSettingsPage = () => {
           </Stack>
         </Paper>
 
-        <Alert severity="info" sx={{ borderRadius: 2 }}>
+        <Alert severity="info">
           OmniProxy 便携版将所有配置、订阅与运行日志自包含存储于程序同级{' '}
           <code>data/</code> 目录中，内置看门狗守护进程在异常退出时自动恢复系统代理，零注册表残留。
         </Alert>

@@ -149,38 +149,38 @@ const DEFAULT_DNS_CONFIG = {
   'fake-ip-range6': 'fdfe:dcba:9876::1/64',
   'fake-ip-filter-mode': 'blacklist' as 'blacklist' | 'whitelist',
   'prefer-h3': false,
-  'respect-rules': false,
+  'respect-rules': true,
   'use-hosts': false,
   'use-system-hosts': false,
-  ipv6: true,
+  ipv6: false,
   'fake-ip-filter': [
     '*.lan',
     '*.local',
     '*.arpa',
     'time.*.com',
     'ntp.*.com',
-    'time.*.com',
     '+.market.xiaomi.com',
     'localhost.ptlogin2.qq.com',
     '*.msftncsi.com',
     'www.msftconnecttest.com',
   ],
-  'default-nameserver': [
-    'system',
-    '223.6.6.6',
-    '8.8.8.8',
-    '2400:3200::1',
-    '2001:4860:4860::8888',
-  ],
+  'default-nameserver': ['223.5.5.5', '119.29.29.29'],
   nameserver: [
-    '8.8.8.8',
-    'https://doh.pub/dns-query',
-    'https://dns.alidns.com/dns-query',
+    'https://1.1.1.1/dns-query',
+    'https://8.8.8.8/dns-query',
   ],
   fallback: [],
-  'nameserver-policy': {},
-  'proxy-server-nameserver': [],
-  'direct-nameserver': [],
+  'nameserver-policy': {
+    'geosite:cn': [
+      'https://dns.alidns.com/dns-query#DIRECT',
+      'https://doh.pub/dns-query#DIRECT',
+    ],
+  },
+  'proxy-server-nameserver': ['223.5.5.5', '119.29.29.29'],
+  'direct-nameserver': [
+    'https://dns.alidns.com/dns-query#DIRECT',
+    'https://doh.pub/dns-query#DIRECT',
+  ],
   'direct-nameserver-follow-policy': false,
   'fallback-filter': {
     geoip: true,
@@ -231,7 +231,7 @@ export function DnsViewer({ ref }: { ref?: Ref<DialogRef> }) {
     fallbackDomain: string
     nameserverPolicy: string
     hosts: string // hosts设置，独立于dns
-  }>({
+  }>(() => ({
     enable: DEFAULT_DNS_CONFIG.enable,
     listen: DEFAULT_DNS_CONFIG.listen,
     enhancedMode: DEFAULT_DNS_CONFIG['enhanced-mode'],
@@ -258,9 +258,11 @@ export function DnsViewer({ ref }: { ref?: Ref<DialogRef> }) {
       DEFAULT_DNS_CONFIG['fallback-filter'].ipcidr?.join(', ') || '',
     fallbackDomain:
       DEFAULT_DNS_CONFIG['fallback-filter'].domain?.join(', ') || '',
-    nameserverPolicy: '',
+    nameserverPolicy: formatNameserverPolicy(
+      DEFAULT_DNS_CONFIG['nameserver-policy'],
+    ),
     hosts: '',
-  })
+  }))
 
   // Prevent YAML-to-form sync before configuration loads.
   const [yamlContent, setYamlContent] = useReducer(
@@ -419,7 +421,9 @@ export function DnsViewer({ ref }: { ref?: Ref<DialogRef> }) {
         DEFAULT_DNS_CONFIG['fallback-filter'].ipcidr?.join(', ') || '',
       fallbackDomain:
         DEFAULT_DNS_CONFIG['fallback-filter'].domain?.join(', ') || '',
-      nameserverPolicy: '',
+      nameserverPolicy: formatNameserverPolicy(
+      DEFAULT_DNS_CONFIG['nameserver-policy'],
+    ),
       hosts: '',
     })
 

@@ -361,7 +361,7 @@ impl IVerge {
             app_log_max_count: Some(8),
             clash_core: Some("verge-mihomo".into()),
             language: Some(clash_verge_i18n::system_language().into()),
-            theme_mode: Some("system".into()),
+            theme_mode: Some("dark".into()),
             #[cfg(not(target_os = "windows"))]
             env_type: Some("bash".into()),
             #[cfg(target_os = "windows")]
@@ -375,7 +375,7 @@ impl IVerge {
             tray_icon: Some("monochrome".into()),
             menu_icon: Some("monochrome".into()),
             notice_position: Some("top-right".into()),
-            collapse_navbar: Some(false),
+            collapse_navbar: Some(true),
             common_tray_icon: Some(false),
             sysproxy_tray_icon: Some(false),
             tun_tray_icon: Some(false),

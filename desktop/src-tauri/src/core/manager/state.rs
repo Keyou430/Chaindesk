@@ -220,7 +220,11 @@ impl CoreManager {
             mihomo.update_secret(Some(&controller.secret));
         }
         #[cfg(target_os = "windows")]
-        let config_file = if crate::core::runstate::RUN_STATE.state().is_admin {
+        let use_tun_service = crate::core::omni_tun::is_controlled_tun_active()
+            && !crate::core::runstate::RUN_STATE.state().is_admin
+            && crate::core::omni_tun_service::is_service_ready_cached();
+        #[cfg(target_os = "windows")]
+        let config_file = if crate::core::omni_tun::current_process_can_open_tun() {
             Config::generate_file().await?
         } else {
             // Reconciliation persists the preference later; the first spawn must already have TUN off.
@@ -229,6 +233,84 @@ impl CoreManager {
         };
         #[cfg(not(target_os = "windows"))]
         let config_file = Config::generate_file().await?;
+
+        #[cfg(target_os = "windows")]
+        if use_tun_service {
+            let controller = crate::core::portable::controller()?;
+            let mixed_port = crate::config::MixedPort::desired().await;
+            let yaml = Config::runtime_config_yaml().await?;
+            let started =
+                crate::core::omni_tun_service::start_core(&yaml, controller.port(), &controller.secret, mixed_port)
+                    .await?;
+            let pid = started.pid;
+            let staged_config = started.staged_config_path;
+            tracing::Span::current().record("pid", pid);
+            let _core_readiness_generation = self.mark_core_ready();
+
+            let readiness = async {
+                poll_sidecar_readiness(SIDECAR_READINESS_ATTEMPTS, SIDECAR_READINESS_INTERVAL, || async {
+                    tokio::time::timeout(SIDECAR_READINESS_PROBE_TIMEOUT, async {
+                        handle::Handle::mihomo().get_version().await
+                    })
+                    .await
+                    .context("Mihomo readiness probe timed out")??;
+                    let owner = AsyncHandler::spawn_blocking(move || {
+                        crate::core::listener::loopback_tcp_listener_owner(mixed_port)
+                    })
+                    .await
+                    .context("proxy listener ownership query did not finish")??;
+                    match owner {
+                        Some(owner) if owner == pid => {}
+                        Some(_) => return Err(crate::core::portable::PortConflict.into()),
+                        None => anyhow::bail!("the service-hosted core has not opened its loopback proxy listener"),
+                    }
+                    Ok(())
+                })
+                .await?;
+                handle::Handle::mihomo()
+                    .reload_config(true, dirs::path_to_str(&staged_config)?)
+                    .await?;
+                Ok::<(), anyhow::Error>(())
+            };
+            let readiness = tokio::time::timeout(std::time::Duration::from_secs(15), readiness)
+                .await
+                .context("The service-hosted core did not finish its configuration readiness barrier")
+                .and_then(|result| result);
+            if let Err(readiness_error) = readiness {
+                let _ = crate::core::omni_tun_service::stop_core().await;
+                proxy_control::stop_guard().await;
+                self.core_stopped();
+                return Err(readiness_error);
+            }
+
+            self.core_started(RunningMode::Sidecar);
+            self.restore_selected_nodes().await;
+            AsyncHandler::spawn(move || async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    if !crate::core::omni_tun_service::is_hosting_core()
+                        || crate::core::omni_tun_service::hosted_core_pid() != Some(pid)
+                    {
+                        break;
+                    }
+                    if !crate::core::omni_tun_service::check_hosted_core_alive(pid).await {
+                        let manager = Self::global();
+                        let _life = manager.lifecycle_lock.lock().await;
+                        if crate::core::omni_tun_service::is_hosting_core()
+                            && crate::core::omni_tun_service::hosted_core_pid() == Some(pid)
+                        {
+                            crate::core::omni_tun_service::clear_hosted_core_state();
+                            proxy_control::stop_guard().await;
+                            manager.core_stopped();
+                            drop(_life);
+                            crate::feat::chain::working_core_terminated();
+                        }
+                        break;
+                    }
+                }
+            });
+            return Ok(());
+        }
         #[cfg(not(windows))]
         let app_handle = handle::Handle::app_handle();
         let clash_core = Config::verge().await.latest_arc().get_valid_clash_core();
@@ -439,6 +521,15 @@ impl CoreManager {
     /// Terminates the sidecar after its caller has successfully cleared the
     /// system proxy.
     pub(super) async fn stop_core_by_sidecar_unprepared(&self) -> Result<()> {
+        #[cfg(windows)]
+        if crate::core::omni_tun_service::is_hosting_core() {
+            if let Err(error) = crate::core::omni_tun_service::stop_core().await {
+                logging!(warn, Type::Core, "failed to stop OmniProxyService core: {error:#}");
+            }
+            self.core_stopped();
+            return Ok(());
+        }
+
         if let Some(child) = self.take_child_sidecar() {
             let pid = child.pid();
 
