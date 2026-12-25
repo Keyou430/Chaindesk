@@ -3,16 +3,64 @@ package subscription
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 )
+
+var (
+	htmlNoiseBlockRE = regexp.MustCompile(`(?is)<(style|script|head)\b[^>]*>.*?</(style|script|head)>`)
+	htmlTagRE        = regexp.MustCompile(`(?s)<[^>]+>`)
+	urlQueryRE       = regexp.MustCompile(`(https?://[^\s"'<>?#]+)\?[^\s"'<>#]+`)
+)
+
+func redactErrorURL(msg string) string {
+	return urlQueryRE.ReplaceAllString(msg, "$1?***")
+}
+
+func extractHTTPErrorSnippet(body []byte) string {
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return ""
+	}
+	// Check simple JSON {"message":"..."} / {"error":"..."} / {"msg":"..."} first.
+	var obj map[string]any
+	if json.Unmarshal([]byte(trimmed), &obj) == nil {
+		for _, k := range []string{"message", "error", "msg"} {
+			if s, ok := obj[k].(string); ok && strings.TrimSpace(s) != "" {
+				trimmed = s
+				break
+			}
+		}
+	}
+	cleaned := htmlNoiseBlockRE.ReplaceAllString(trimmed, " ")
+	cleaned = htmlTagRE.ReplaceAllString(cleaned, " ")
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		if unicode.IsPrint(r) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte(' ')
+		}
+	}
+	collapsed := strings.Join(strings.Fields(b.String()), " ")
+	runes := []rune(collapsed)
+	if len(runes) > 160 {
+		return string(runes[:160]) + "..."
+	}
+	return collapsed
+}
 
 type Metadata struct {
 	UploadBytes         int64  `json:"uploadBytes"`
@@ -240,11 +288,16 @@ func fetchBounded(ctx context.Context, client *http.Client, targetURL string, ma
 	req.Header.Set("Accept", "application/yaml, text/yaml, text/plain, */*")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, nil, errors.New("DOWNLOAD_FAILED")
+		return nil, nil, fmt.Errorf("DOWNLOAD_FAILED: %s", redactErrorURL(err.Error()))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, errors.New("DOWNLOAD_HTTP_FAILED")
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		snippet := extractHTTPErrorSnippet(errBody)
+		if snippet != "" {
+			return nil, nil, fmt.Errorf("DOWNLOAD_HTTP_FAILED: HTTP %d (%s)", resp.StatusCode, snippet)
+		}
+		return nil, nil, fmt.Errorf("DOWNLOAD_HTTP_FAILED: HTTP %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {

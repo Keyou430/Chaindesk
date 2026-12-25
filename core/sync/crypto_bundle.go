@@ -45,9 +45,10 @@ type OmniSyncPayload struct {
 	ExitPassword    string              `json:"exitPassword,omitempty"`
 	ExpectedIPv4    string              `json:"expectedIpv4,omitempty"`
 	AntiDPI         *xray.AntiDPIConfig `json:"antiDpi,omitempty"`
-	PerAppMode      string              `json:"perAppMode,omitempty"` // "off", "allow", "disallow"
-	PerAppPackages  []string            `json:"perAppPackages,omitempty"`
-	EnableUDP       bool                `json:"enableUdp,omitempty"`
+	PerAppMode       string              `json:"perAppMode,omitempty"` // "off", "allow", "disallow"
+	PerAppPackages   []string            `json:"perAppPackages,omitempty"`
+	EnableUDP        bool                `json:"enableUdp,omitempty"`
+	AllowInsecureTLS bool                `json:"allowInsecureTls,omitempty"`
 }
 
 type EncryptedEnvelope struct {

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.chaindesk.android.profile.FrontNode
+import dev.chaindesk.android.profile.NodeCatalog
 
 @Composable
 internal fun ScreenHeading(title: String, subtitle: String) {
@@ -195,8 +196,11 @@ internal fun FrontNodeRow(
     onExclude: (() -> Unit)? = null,
     exclusionEnabled: Boolean = false,
     delayMs: Long? = null,
+    delayErrorCode: String? = null,
 ) {
     val canPick = selectionEnabled && !excluded && node.rejection.isEmpty()
+    val region = NodeCatalog.detectNodeRegion(node.name)
+    val isXray = node.engineHint == "xray" || node.protocol.equals("vless", ignoreCase = true)
     Surface(
         color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surface,
         shape = MaterialTheme.shapes.medium,
@@ -217,14 +221,37 @@ internal fun FrontNodeRow(
                 RadioButton(selected = selected, onClick = null, enabled = canPick)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        node.name.ifBlank { "未命名节点" },
+                        "${region.flag} ${node.name.ifBlank { "未命名节点" }}",
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.semantics { contentDescription = node.name.ifBlank { "未命名节点" } },
                     )
-                    SupportingText("${protocolLabel(node.protocol)} · ${node.server}:${node.port}")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusBadge(
+                            label = protocolLabel(node.protocol),
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (isXray) {
+                            StatusBadge(
+                                label = "Xray",
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                        if (node.declaredInsecureTls) {
+                            StatusBadge(
+                                label = "自签TLS",
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                            )
+                        }
+                    }
                     if (excluded) SupportingText("已手动排除，不参与连接与自动优选")
                     if (node.rejection.isNotEmpty()) {
                         Text(
@@ -237,14 +264,14 @@ internal fun FrontNodeRow(
                 if (delayMs != null) {
                     val healthy = delayMs > 0
                     StatusBadge(
-                        label = if (healthy) "${delayMs} ms" else "超时",
+                        label = if (healthy) "${delayMs} ms" else NodeCatalog.formatPingErrorLabel(delayErrorCode),
                         containerColor = if (healthy) {
-                            if (delayMs < 180) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.tertiaryContainer
+                            if (delayMs < 180) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.tertiaryContainer
                         } else {
                             MaterialTheme.colorScheme.errorContainer
                         },
                         contentColor = if (healthy) {
-                            if (delayMs < 180) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onTertiaryContainer
+                            if (delayMs < 180) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onTertiaryContainer
                         } else {
                             MaterialTheme.colorScheme.onErrorContainer
                         },

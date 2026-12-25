@@ -11,6 +11,7 @@ type EnhanceGuardOptions struct {
 	RequireFixedExit bool `json:"requireFixedExit"`
 	AllowUDP         bool `json:"allowUdp"`
 	AllowSplitDirect bool `json:"allowSplitDirect"`
+	AllowInsecureTLS bool `json:"allowInsecureTls,omitempty"`
 }
 
 // ValidateEnhancedConfig enforces OmniProxy's mandatory post-enhancement topology and security invariants
@@ -61,9 +62,12 @@ func ValidateEnhancedConfig(originalJSON, enhancedJSON string, opts EnhanceGuard
 		}
 	}
 
-	for _, nextP := range nextProxies {
+	for name, nextP := range nextProxies {
 		if nextP["skip-cert-verify"] == true {
-			return errors.New("GUARD_TLS_INSECURE_FORBIDDEN")
+			origP := origProxies[name]
+			if !opts.AllowInsecureTLS || origP == nil || origP["skip-cert-verify"] != true {
+				return errors.New("GUARD_TLS_INSECURE_FORBIDDEN")
+			}
 		}
 		if xhttp, ok := nextP["xhttp-opts"].(map[string]any); ok {
 			if ds, ok := xhttp["download-settings"].(map[string]any); ok && ds["skip-cert-verify"] == true {
@@ -128,7 +132,67 @@ func ValidateEnhancedConfig(originalJSON, enhancedJSON string, opts EnhanceGuard
 		}
 	}
 
+	// 5. Verify DNS & Sniffer anti-leak invariants
+	if next["ipv6"] == true {
+		return errors.New("GUARD_DNS_IPV6_FORBIDDEN")
+	}
+	origDNS, _ := orig["dns"].(map[string]any)
+	if nextDNS, ok := next["dns"].(map[string]any); ok {
+		if nextDNS["ipv6"] == true {
+			return errors.New("GUARD_DNS_IPV6_FORBIDDEN")
+		}
+		if origDNS != nil && origDNS["respect-rules"] == true && nextDNS["respect-rules"] != true {
+			return errors.New("GUARD_DNS_RESPECT_RULES_REMOVED")
+		}
+		if fb, ok := nextDNS["fallback"].([]any); ok && len(fb) > 0 {
+			return errors.New("GUARD_DNS_FALLBACK_FORBIDDEN")
+		}
+		nextNS, _ := nextDNS["nameserver"].([]any)
+		for _, item := range nextNS {
+			s, ok := item.(string)
+			if !ok {
+				continue
+			}
+			lower := strings.ToLower(strings.TrimSpace(s))
+			if lower == "system" ||
+				strings.Contains(lower, "alidns") ||
+				strings.Contains(lower, "doh.pub") ||
+				strings.Contains(lower, "223.5.5.5") ||
+				strings.Contains(lower, "223.6.6.6") ||
+				strings.Contains(lower, "119.29.29.29") ||
+				strings.Contains(lower, "114.114.114.114") {
+				return errors.New("GUARD_DNS_DOMESTIC_LEAK_FORBIDDEN")
+			}
+		}
+		if origDNS != nil {
+			if origNS, ok := origDNS["nameserver"].([]any); ok && allPinnedToExit(origNS) {
+				if len(nextNS) == 0 || !allPinnedToExit(nextNS) {
+					return errors.New("GUARD_DNS_DOMESTIC_LEAK_FORBIDDEN")
+				}
+			}
+		}
+	}
+	if origSniffer, ok := orig["sniffer"].(map[string]any); ok && origSniffer["enable"] == true {
+		nextSniffer, ok := next["sniffer"].(map[string]any)
+		if !ok || nextSniffer["enable"] != true {
+			return errors.New("GUARD_SNIFFER_DISABLED")
+		}
+	}
+
 	return nil
+}
+
+func allPinnedToExit(servers []any) bool {
+	if len(servers) == 0 {
+		return false
+	}
+	for _, item := range servers {
+		s, ok := item.(string)
+		if !ok || !strings.HasSuffix(strings.TrimSpace(s), "#CHAIN_DESK_EXIT") {
+			return false
+		}
+	}
+	return true
 }
 
 func indexByName(raw any) map[string]map[string]any {

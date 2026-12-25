@@ -26,7 +26,7 @@ internal object ProfileCodec {
         try {
             val buffer = ByteArrayOutputStream()
             DataOutputStream(buffer).use { output ->
-                output.writeInt(4)
+                output.writeInt(5)
                 writeV2CoreFields(output, profile)
                 output.writeString(profile.topologyMode, 16)
                 output.writeString(profile.perAppMode, 16)
@@ -39,6 +39,9 @@ internal object ProfileCodec {
                 output.writeBoolean(profile.enableUdp)
                 output.writeString(profile.subscriptionUserinfo, 512)
                 output.writeInt(profile.updateIntervalHours.coerceIn(0, 8760))
+                output.writeBoolean(profile.blockQuic)
+                output.writeBoolean(profile.allowInsecureTls)
+                output.writeBoolean(profile.enableMux)
             }
             return buffer.toByteArray()
         } finally {
@@ -78,7 +81,7 @@ internal object ProfileCodec {
         try {
             DataInputStream(ByteArrayInputStream(bytes)).use { input ->
                 val version = input.readInt()
-                if (version !in setOf(2, 3, 4)) throw ProfileException("PROFILE_UNSUPPORTED_VERSION")
+                if (version !in setOf(2, 3, 4, 5)) throw ProfileException("PROFILE_UNSUPPORTED_VERSION")
                 val subscription = input.readString(MAX_SUBSCRIPTION_BYTES)
                 val sourceUrl = input.readString(8192)
                 val selectedFrontId = input.readString(256)
@@ -120,11 +123,19 @@ internal object ProfileCodec {
                     var enableUdp = false
                     var userinfo = ""
                     var updateHours = 0
+                    var blockQuic = true
+                    var allowInsecureTls = false
+                    var enableMux = false
                     if (version >= 4) {
                         enableUdp = input.readFlag()
                         userinfo = input.readString(512)
                         updateHours = input.readInt()
                         if (updateHours !in 0..8760) throw ProfileException("PROFILE_CORRUPT")
+                    }
+                    if (version >= 5) {
+                        blockQuic = input.readFlag()
+                        allowInsecureTls = input.readFlag()
+                        enableMux = input.readFlag()
                     }
                     if (topologyMode !in setOf("single", "chain") ||
                         perAppMode !in setOf("off", "allow", "disallow") ||
@@ -143,6 +154,9 @@ internal object ProfileCodec {
                         enableUdp = enableUdp,
                         subscriptionUserinfo = userinfo,
                         updateIntervalHours = updateHours,
+                        blockQuic = blockQuic,
+                        allowInsecureTls = allowInsecureTls,
+                        enableMux = enableMux,
                     )
                 }
                 if (input.read() != -1 || profile.exitPort !in 1..65535 ||

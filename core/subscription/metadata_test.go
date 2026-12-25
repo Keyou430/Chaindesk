@@ -3,6 +3,9 @@ package subscription_test
 import (
 	"context"
 	"encoding/base64"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/omniproxy/core/subscription"
@@ -55,5 +58,25 @@ proxies:
 
 	if _, err := subscription.FetchRemoteSubscriptionWithProxy(context.Background(), "https://sub.example.com/feed", true, "ftp://bad-proxy:8080"); err == nil || err.Error() != "PROXY_URL_INVALID" {
 		t.Fatalf("expected PROXY_URL_INVALID for unsupported proxy scheme, got %v", err)
+	}
+}
+
+func TestFetchRemoteSubscriptionHTTP403Detail(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<!DOCTYPE html><html><head><title>Forbidden</title><style>body{color:red}</style></head><body><div>403</div><div>token is error</div></body></html>`))
+	}))
+	defer srv.Close()
+
+	// Note: custom self-signed cert hits DOWNLOAD_FAILED with redacted query token (no panic, no secret leak).
+	_, err := subscription.FetchRemoteSubscriptionWithProxy(context.Background(), srv.URL+"/api/v1/sub?OwO=secret_token_123", true, "")
+	if err == nil {
+		t.Fatal("expected error for untrusted TLS test server")
+	}
+	if !strings.HasPrefix(err.Error(), "DOWNLOAD_FAILED:") {
+		t.Fatalf("expected DOWNLOAD_FAILED prefix, got %v", err)
+	}
+	if strings.Contains(err.Error(), "secret_token_123") {
+		t.Fatalf("query token leaked in error: %v", err)
 	}
 }

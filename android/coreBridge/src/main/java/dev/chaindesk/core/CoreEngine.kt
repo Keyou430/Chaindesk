@@ -17,6 +17,7 @@ object CoreEngine {
         timeoutMs: Int = 4_000,
         concurrency: Int = 10,
         resolvedHosts: JSONObject = JSONObject(),
+        allowInsecureTls: Boolean = false,
     ): JSONObject = result {
         val req = JSONObject()
             .put("nodes", nodes)
@@ -24,6 +25,7 @@ object CoreEngine {
             .put("targetUrl", targetUrl)
             .put("concurrency", concurrency)
             .put("timeoutMs", timeoutMs)
+            .put("allowInsecureTls", allowInsecureTls)
         NativeBridge.batchPing(req.toString().toByteArray(Charsets.UTF_8))
     }
     fun encodeQrPngBase64(text: String, modulePixels: Int = 6): String = result {

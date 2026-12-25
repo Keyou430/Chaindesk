@@ -1,3 +1,5 @@
+param([switch]$DesktopOnly)
+
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'env.ps1')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -19,7 +21,15 @@ function Assert-Sha256([string]$Path, [string]$Expected) {
 function Ensure-CachedDownload([string]$CachePath, [string]$Url, [string]$ExpectedSha256) {
     if (-not (Test-Path -LiteralPath $CachePath)) {
         Write-Host "Downloading verified artifact: $Url"
-        Invoke-WebRequest -Uri $Url -OutFile $CachePath -UseBasicParsing
+        $temporary = "$CachePath.$([guid]::NewGuid().ToString('N')).tmp"
+        try {
+            Invoke-WebRequest -Uri $Url -OutFile $temporary -UseBasicParsing
+            Assert-Sha256 -Path $temporary -Expected $ExpectedSha256
+            Move-Item -LiteralPath $temporary -Destination $CachePath
+        } finally {
+            if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
+        }
+        return
     }
     Assert-Sha256 -Path $CachePath -Expected $ExpectedSha256
 }
@@ -34,6 +44,7 @@ New-Item -ItemType Directory -Force -Path $desktopCoreDir, $desktopResDir, $desk
 $mihomoZip = Join-Path $cacheDir $manifest.mihomo.archiveName
 $mihomoOut = Join-Path $desktopCoreDir 'mihomo.exe'
 if (-not (Test-Path -LiteralPath $mihomoOut)) {
+    Ensure-CachedDownload -CachePath $mihomoZip -Url $manifest.mihomo.windowsAmd64ZipUrl -ExpectedSha256 $manifest.mihomo.windowsAmd64ZipSha256
     $tmpM = Join-Path $env:TEMP ("omni-mihomo-" + [guid]::NewGuid().ToString('N'))
     [System.IO.Compression.ZipFile]::ExtractToDirectory($mihomoZip, $tmpM)
     $exe = Get-ChildItem -Path $tmpM -Filter '*.exe' -Recurse | Select-Object -First 1
@@ -43,12 +54,12 @@ if (-not (Test-Path -LiteralPath $mihomoOut)) {
 Assert-Sha256 -Path $mihomoOut -Expected $manifest.mihomo.windowsAmd64Sha256
 
 $xrayWinZip = Join-Path $cacheDir "Xray-windows-64-v$($manifest.xray.version).zip"
-Ensure-CachedDownload -CachePath $xrayWinZip -Url $manifest.xray.windowsAmd64ZipUrl -ExpectedSha256 $manifest.xray.windowsAmd64ZipSha256
 
 $xrayWinRes = Join-Path $desktopResDir 'xray.exe'
 $xrayWinCore = Join-Path $desktopCoreDir 'xray.exe'
 $wintunRes = Join-Path $desktopResDir 'wintun.dll'
 if ((-not (Test-Path -LiteralPath $xrayWinRes)) -or (-not (Test-Path -LiteralPath $wintunRes))) {
+    Ensure-CachedDownload -CachePath $xrayWinZip -Url $manifest.xray.windowsAmd64ZipUrl -ExpectedSha256 $manifest.xray.windowsAmd64ZipSha256
     $tmpX = Join-Path $env:TEMP ("omni-xray-win-" + [guid]::NewGuid().ToString('N'))
     [System.IO.Compression.ZipFile]::ExtractToDirectory($xrayWinZip, $tmpX)
     Copy-Item -LiteralPath (Join-Path $tmpX 'xray.exe') -Destination $xrayWinRes -Force
@@ -60,12 +71,17 @@ Assert-Sha256 -Path $wintunRes -Expected $manifest.xray.wintunDllSha256
 Copy-Item -LiteralPath $xrayWinRes -Destination $xrayWinCore -Force
 Assert-Sha256 -Path $xrayWinCore -Expected $manifest.xray.windowsAmd64ExeSha256
 
-$geoipSrc = Join-Path $cacheDir 'geoip.dat'
-$geositeSrc = Join-Path $cacheDir 'geosite.dat'
-Assert-Sha256 -Path $geoipSrc -Expected $manifest.rules.geoipSha256
-Assert-Sha256 -Path $geositeSrc -Expected $manifest.rules.geositeSha256
+# 固定到生成产物的提交，避免 latest 更新后与客户端和服务内置的哈希不一致。
+$ruleCache = Join-Path $cacheDir "rules\$($manifest.rules.commit)"
+New-Item -ItemType Directory -Force -Path $ruleCache | Out-Null
+$ruleBaseUrl = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/$($manifest.rules.commit)"
+$geoipSrc = Join-Path $ruleCache 'geoip.dat'
+$geositeSrc = Join-Path $ruleCache 'geosite.dat'
+Ensure-CachedDownload -CachePath $geoipSrc -Url "$ruleBaseUrl/geoip.dat" -ExpectedSha256 $manifest.rules.geoipSha256
+Ensure-CachedDownload -CachePath $geositeSrc -Url "$ruleBaseUrl/geosite.dat" -ExpectedSha256 $manifest.rules.geositeSha256
 Copy-Item -LiteralPath $geoipSrc -Destination (Join-Path $desktopRulesDir 'geoip.dat') -Force
 Copy-Item -LiteralPath $geositeSrc -Destination (Join-Path $desktopRulesDir 'geosite.dat') -Force
+if ($DesktopOnly) { return }
 
 # 2. Stage Android Assets (hev-socks5-tunnel.aar, libxray_exec.so for arm64-v8a, rule assets)
 $androidLibs = Join-Path $OmniRoot 'android\app\libs'
@@ -90,12 +106,7 @@ if (-not (Test-Path -LiteralPath $xrayAndDest)) {
 }
 Assert-Sha256 -Path $xrayAndDest -Expected $manifest.xray.androidArm64BinSha256
 
-$androidRulesCache = Join-Path $AndroidCache "rules\$($manifest.rules.androidRuleDir)"
-$andGeoip = Join-Path $androidRulesCache 'geoip.dat'
-$andGeosite = Join-Path $androidRulesCache 'geosite.dat'
-Assert-Sha256 -Path $andGeoip -Expected $manifest.rules.androidGeoipSha256
-Assert-Sha256 -Path $andGeosite -Expected $manifest.rules.androidGeositeSha256
-Copy-Item -LiteralPath $andGeoip -Destination (Join-Path $androidAssetsRules 'geoip.dat') -Force
-Copy-Item -LiteralPath $andGeosite -Destination (Join-Path $androidAssetsRules 'geosite.dat') -Force
+Copy-Item -LiteralPath $geoipSrc -Destination (Join-Path $androidAssetsRules 'geoip.dat') -Force
+Copy-Item -LiteralPath $geositeSrc -Destination (Join-Path $androidAssetsRules 'geosite.dat') -Force
 
 Write-Host "All runtime assets staged and SHA-256 verified successfully."

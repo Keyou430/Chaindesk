@@ -29,7 +29,7 @@ object QuickExitParser {
         if (schemeRegex.containsMatchIn(trimmed)) {
             val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
             val host = uri.host?.trim().orEmpty()
-            val port = if (uri.port > 0) uri.port else 1080
+            val port = if (uri.port == -1) 1080 else uri.port
             if (!isValidHostPort(host, port)) return null
             val (user, pass) = parseUserInfo(uri.rawUserInfo)
             val label = uri.rawFragment
@@ -45,7 +45,7 @@ object QuickExitParser {
             val uri = runCatching { URI("socks5://$trimmed") }.getOrNull()
             if (uri != null) {
                 val host = uri.host?.trim().orEmpty()
-                val port = if (uri.port > 0) uri.port else 1080
+                val port = if (uri.port == -1) 1080 else uri.port
                 if (isValidHostPort(host, port)) {
                     val (user, pass) = parseUserInfo(uri.rawUserInfo)
                     return QuickExit("$host:$port", host, port, user, pass)

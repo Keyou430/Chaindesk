@@ -4,6 +4,7 @@ import android.net.Network
 import android.os.Handler
 import android.os.SystemClock
 import dev.chaindesk.android.profile.FrontNode
+import dev.chaindesk.android.profile.NodeCatalog
 import dev.chaindesk.android.profile.ProfileData
 import dev.chaindesk.android.profile.ProfileException
 import dev.chaindesk.android.session.SessionIntent
@@ -42,7 +43,7 @@ class ProfileSession(private val service: ChainVpnService, private val worker: H
         try {
             val profile = model.state.value.profile
             val candidates = if (requestedFront != null) {
-                model.state.value.nodes.filter { it.id == requestedFront && it.rejection.isEmpty() && it.id !in profile.excludedFrontIds }
+                model.state.value.nodes.filter { it.id == requestedFront && NodeCatalog.selectable(it, profile.excludedFrontIds) }
             } else {
                 model.candidates(profile)
             }
@@ -160,12 +161,14 @@ class ProfileSession(private val service: ChainVpnService, private val worker: H
             .put("preset", profile.preset)
             .put("ruleVersion", ruleVersion)
             .put("enableUdp", profile.enableUdp)
+            .put("blockQuic", profile.blockQuic)
+            .put("allowInsecureTls", profile.allowInsecureTls)
             .put(
                 "antiDpi",
                 JSONObject()
                     .put("enableFragment", profile.enableFragment)
                     .put("enableNoise", profile.enableNoise)
-                    .put("enableMux", false),
+                    .put("enableMux", profile.enableMux),
             )
         if (profile.topologyMode != "single") {
             if (profile.exitAuthenticationRequired && (profile.exitUsername.isEmpty() || profile.exitPassword.isEmpty())) {

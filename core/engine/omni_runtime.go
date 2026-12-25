@@ -220,6 +220,7 @@ func parseRuntimeOmni(data []byte) (*preparedOmniSession, error) {
 			AssetDirectory:    req.XrayAssetDir,
 			BrowserDialerAddr: req.BrowserDialerAddr,
 			AntiDPI:           req.Omni.AntiDPI,
+			AllowInsecureTLS:  req.Omni.AllowInsecureTLS,
 			ReadinessTimeout:  5 * time.Second,
 		})
 		if err != nil {

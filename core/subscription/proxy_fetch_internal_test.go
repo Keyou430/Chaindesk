@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -85,5 +86,32 @@ func TestFetchRemoteSubscriptionThroughHTTPConnectProxy(t *testing.T) {
 	}
 	if res.Metadata.TotalBytes != 1048576 || res.Metadata.UpdateIntervalHours != 6 {
 		t.Fatalf("unexpected subscription metadata via proxy: %+v", res.Metadata)
+	}
+}
+
+func TestExtractHTTPErrorSnippetAnd403(t *testing.T) {
+	if got := extractHTTPErrorSnippet([]byte(`<!DOCTYPE html><html><head><title>Forbidden</title><style>body{color:red}</style></head><body><div>403</div><div>token is error</div></body></html>`)); got != "403 token is error" {
+		t.Fatalf("unexpected HTML snippet: %q", got)
+	}
+	if got := extractHTTPErrorSnippet([]byte(`{"message":"subscription expired"}`)); got != "subscription expired" {
+		t.Fatalf("unexpected JSON snippet: %q", got)
+	}
+	if got := redactErrorURL(`Get "https://liangxin.xyz/api/v1/liangxin?OwO=secret123": EOF`); strings.Contains(got, "secret123") || !strings.Contains(got, "?***") {
+		t.Fatalf("unexpected redacted URL error: %q", got)
+	}
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`<!DOCTYPE html><html><head><style>.x{}</style></head><body>403 token is error</body></html>`))
+	}))
+	defer srv.Close()
+
+	tlsCfg := srv.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	_, err := fetchRemoteSubscriptionInternal(context.Background(), srv.URL+"/api/v1/sub?OwO=abc", true, "", tlsCfg)
+	if err == nil {
+		t.Fatal("expected HTTP 403 error")
+	}
+	if !strings.Contains(err.Error(), "DOWNLOAD_HTTP_FAILED: HTTP 403") || !strings.Contains(err.Error(), "token is error") {
+		t.Fatalf("unexpected 403 error detail: %v", err)
 	}
 }

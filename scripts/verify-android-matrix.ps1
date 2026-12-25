@@ -92,7 +92,7 @@ function Verify-ApkArtifact([string]$ApkPath, [string]$AbiLabel, [bool]$RequireS
 
 # 1. arm64-v8a: Unit Tests + AndroidTest Kotlin Compile + TrafficProbe + Lint + Debug APK + R8 Shrunk Release APK
 Write-Host "=== [1/3] Running Android arm64-v8a Full Gradle Suite (Debug + R8 Shrunk Release) ==="
-& $gradlew -p $androidRoot --no-daemon --offline "-PprobeAbi=arm64-v8a" "-PdevelopmentVersionCode=12" `
+& $gradlew -p $androidRoot --no-daemon --offline "-PprobeAbi=arm64-v8a" `
     :app:testDebugUnitTest `
     :app:compileDebugAndroidTestKotlin `
     :trafficProbe:assembleDebug `
@@ -126,7 +126,7 @@ Copy-Item -LiteralPath $probeApkSrc -Destination $probeApkDst -Force
 
 # 2. x86_64: Emulator ABI Debug APK + AndroidTest Instrumentation APK
 Write-Host "=== [2/3] Running Android x86_64 Emulator ABI & AndroidTest APK Build ==="
-& $gradlew -p $androidRoot --no-daemon --offline "-PprobeAbi=x86_64" "-PdevelopmentVersionCode=12" `
+& $gradlew -p $androidRoot --no-daemon --offline "-PprobeAbi=x86_64" `
     :app:assembleDebug `
     :app:assembleDebugAndroidTest
 if ($LASTEXITCODE -ne 0) { throw "Gradle x86_64 verification failed with exit code $LASTEXITCODE" }
@@ -160,7 +160,7 @@ foreach ($line in $adbOutput) {
 $connectedStatus = 'NOT_RUN_NO_ATTACHED_DEVICE'
 if ($onlineDevices.Count -gt 0) {
     Write-Host "Detected online Android device(s): $($onlineDevices -join '; ')"
-    & $gradlew -p $androidRoot --no-daemon --offline "-PprobeAbi=arm64-v8a" "-PdevelopmentVersionCode=12" :app:connectedDebugAndroidTest
+    & $gradlew -p $androidRoot --no-daemon --offline "-PprobeAbi=arm64-v8a" :app:connectedDebugAndroidTest
     if ($LASTEXITCODE -ne 0) { throw "connectedDebugAndroidTest failed with exit code $LASTEXITCODE" }
     $connectedStatus = 'PASSED'
 } else {

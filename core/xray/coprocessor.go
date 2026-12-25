@@ -79,6 +79,7 @@ type CoProcessorOptions struct {
 	AssetDirectory    string
 	BrowserDialerAddr string
 	AntiDPI           *AntiDPIConfig
+	AllowInsecureTLS  bool
 	ReadinessTimeout  time.Duration
 }
 
@@ -111,7 +112,7 @@ func StartCoProcessor(hops []subscription.Node, opts CoProcessorOptions) (*CoPro
 		if err != nil {
 			return nil, err
 		}
-		configJSON, err := BuildCoProcessorConfig(hops, opts.AntiDPI, bridge.Port, bridge.Username, bridge.Password)
+		configJSON, err := BuildCoProcessorConfigWithOptions(hops, opts.AntiDPI, bridge.Port, bridge.Username, bridge.Password, opts.AllowInsecureTLS)
 		if err != nil {
 			return nil, err
 		}

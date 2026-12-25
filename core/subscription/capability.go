@@ -38,6 +38,7 @@ func Validate(node Node) (Node, error) {
 	if parsed.Rejection != "" || node.ID != parsed.ID || node.Protocol != parsed.Protocol || node.Server != parsed.Server || node.Port != parsed.Port {
 		return Node{}, invalid
 	}
+	parsed.DeclaredInsecureTLS = node.DeclaredInsecureTLS
 	return parsed, nil
 }
 

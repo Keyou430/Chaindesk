@@ -1,6 +1,11 @@
 package dev.chaindesk.android.omni
 
 import com.sun.net.httpserver.HttpServer
+import dev.chaindesk.android.profile.FrontNode
+import dev.chaindesk.android.profile.MobileRemedyKind
+import dev.chaindesk.android.profile.MobileShieldGear
+import dev.chaindesk.android.profile.NodeCatalog
+import dev.chaindesk.android.profile.NodeRegion
 import dev.chaindesk.android.profile.ProfileCodec
 import dev.chaindesk.android.profile.ProfileData
 import dev.chaindesk.android.profile.QuickExitParser
@@ -356,5 +361,144 @@ class OmniAndroidFeaturesTest {
 
         assertEquals(null, QuickExitParser.parse(""))
         assertEquals(null, QuickExitParser.parse("198.51.100.2:99999"))
+        assertEquals(null, QuickExitParser.parse("socks5://198.51.100.2:0"))
+        assertEquals(null, QuickExitParser.parse("user:pass@198.51.100.2:0"))
+        assertEquals(1080, QuickExitParser.parse("socks5://198.51.100.2")?.port)
+    }
+
+    @Test
+    fun profileCodecV5RoundtripAndV4Compatibility() {
+        val original = ProfileData(
+            subscription = "vless://uuid@example.com:443#HK-01",
+            topologyMode = "single",
+            exitHost = "198.51.100.2",
+            exitPort = 1080,
+            enableUdp = true,
+            enableFragment = true,
+            blockQuic = false,
+            allowInsecureTls = true,
+            enableMux = true,
+            subscriptionUserinfo = "upload=1073741824; download=2147483648; total=10737418240",
+            updateIntervalHours = 12,
+        )
+        val encodedV5 = ProfileCodec.encode(original)
+        val decodedV5 = ProfileCodec.decode(encodedV5)
+        assertFalse(decodedV5.blockQuic)
+        assertTrue(decodedV5.allowInsecureTls)
+        assertTrue(decodedV5.enableMux)
+        assertTrue(decodedV5.enableUdp)
+        assertEquals(12, decodedV5.updateIntervalHours)
+
+        // Trim the 3 V5 trailing boolean bytes and change version header 5 -> 4
+        val simulatedV4 = encodedV5.copyOf(encodedV5.size - 3)
+        simulatedV4[3] = 4
+        val decodedV4 = ProfileCodec.decode(simulatedV4)
+        assertTrue(decodedV4.blockQuic)
+        assertFalse(decodedV4.allowInsecureTls)
+        assertFalse(decodedV4.enableMux)
+        assertTrue(decodedV4.enableUdp)
+        assertEquals(12, decodedV4.updateIntervalHours)
+    }
+
+    @Test
+    fun nodeCatalogPartitioningAndRegionGrouping() {
+        val nodes = listOf(
+            FrontNode("1", "剩余流量：85.2 GB", "vmess", "127.0.0.1", 80, "", "", "xray", false),
+            FrontNode("2", "香港 BGP 01", "vless", "hk1.example.com", 443, "", "", "both", false),
+            FrontNode("3", "Japan Tokyo 02", "trojan", "jp2.example.com", 443, "", "", "xray", true),
+            FrontNode("4", "新加坡 IEPL", "ss", "sg.example.com", 8388, "", "", "singbox", false),
+            FrontNode("5", "IPv6 不可达节点", "vless", "2001:db8::1", 443, "IPV6_LITERAL", "", "both", false),
+            FrontNode("6", "美国节点 [受限]", "vmess", "us.example.com", 443, "UNSUPPORTED_TRANSPORT", "", "both", false),
+            FrontNode("7", "最新网址：example.com", "vmess", "notice.example.com", 80, "", "", "xray", false),
+        )
+        val partitioned = NodeCatalog.partitionNodes(nodes)
+        assertEquals(listOf("剩余流量：85.2 GB", "最新网址：example.com"), partitioned.infoAnnouncements)
+        assertEquals(listOf("2", "3", "4"), partitioned.cleanNodes.map { it.id })
+        assertEquals(listOf("5", "6"), partitioned.incompatibleNodes.map { it.id })
+
+        assertEquals(NodeRegion.HK, NodeCatalog.detectNodeRegion("香港 BGP 01"))
+        assertEquals(NodeRegion.JP, NodeCatalog.detectNodeRegion("Japan Tokyo 02"))
+        assertEquals(NodeRegion.US, NodeCatalog.detectNodeRegion("美国洛杉矶 01"))
+        assertEquals(NodeRegion.OTHER, NodeCatalog.detectNodeRegion("实验节点 Alpha"))
+
+        val grouped = NodeCatalog.groupAvailableRegions(partitioned.cleanNodes)
+        assertEquals(
+            listOf(
+                NodeRegion.ALL to 3,
+                NodeRegion.HK to 1,
+                NodeRegion.JP to 1,
+                NodeRegion.SG to 1,
+            ),
+            grouped,
+        )
+    }
+
+    @Test
+    fun nodeCatalogShieldGearDerivationAndApplication() {
+        val base = ProfileData()
+        val speed = NodeCatalog.applyShieldGear(base, MobileShieldGear.SPEED)
+        assertEquals(MobileShieldGear.SPEED, NodeCatalog.deriveShieldGear(speed))
+        assertTrue(speed.enableUdp)
+        assertFalse(speed.blockQuic)
+        assertFalse(speed.enableFragment)
+
+        val stealth = NodeCatalog.applyShieldGear(base, MobileShieldGear.STEALTH)
+        assertEquals(MobileShieldGear.STEALTH, NodeCatalog.deriveShieldGear(stealth))
+        assertFalse(stealth.enableUdp)
+        assertTrue(stealth.blockQuic)
+        assertFalse(stealth.enableFragment)
+
+        val strict = NodeCatalog.applyShieldGear(base, MobileShieldGear.STRICT)
+        assertEquals(MobileShieldGear.STRICT, NodeCatalog.deriveShieldGear(strict))
+        assertFalse(strict.enableUdp)
+        assertTrue(strict.blockQuic)
+        assertTrue(strict.enableFragment)
+
+        val custom = strict.copy(enableUdp = true)
+        assertEquals(MobileShieldGear.CUSTOM, NodeCatalog.deriveShieldGear(custom))
+    }
+
+    @Test
+    fun timeoutWithSelfSignedNodeDoesNotSuggestDisablingCertificateChecks() {
+        val problem = NodeCatalog.diagnoseMobileFault("PROBE_TIMEOUT", true, false, "single")
+        assertEquals(MobileRemedyKind.PICK_FASTEST, problem?.remedyKind)
+        assertEquals("响应异常", NodeCatalog.formatPingErrorLabel("PING_HTTP_STATUS"))
+    }
+
+    @Test
+    fun nodeCatalogQuotaPingLabelsAndFaultDiagnosis() {
+        val quota = NodeCatalog.formatQuotaSummary("upload=1073741824; download=2147483648; total=10737418240")
+        assertTrue(quota != null)
+        assertEquals("3.00", quota?.usedGb)
+        assertEquals("10.00", quota?.totalGb)
+        assertEquals(30, quota?.percent)
+
+        assertEquals(null, NodeCatalog.formatQuotaSummary(""))
+        assertEquals("证书失败", NodeCatalog.formatPingErrorLabel("PING_TLS_FAILED"))
+        assertEquals("DNS失败", NodeCatalog.formatPingErrorLabel("PING_DNS_FAILED"))
+
+        val tlsFault = NodeCatalog.diagnoseMobileFault(
+            errorCode = "PING_TLS_FAILED",
+            hasDeclaredInsecure = true,
+            allowInsecureTls = false,
+            topologyMode = "single",
+        )
+        assertEquals(MobileRemedyKind.ENABLE_INSECURE_TLS, tlsFault?.remedyKind)
+
+        val chainTimeout = NodeCatalog.diagnoseMobileFault(
+            errorCode = "PROBE_TIMEOUT",
+            hasDeclaredInsecure = false,
+            allowInsecureTls = false,
+            topologyMode = "chain",
+        )
+        assertEquals(MobileRemedyKind.SWITCH_SINGLE, chainTimeout?.remedyKind)
+
+        val credFault = NodeCatalog.diagnoseMobileFault(
+            errorCode = "EXIT_AUTH_INVALID",
+            hasDeclaredInsecure = false,
+            allowInsecureTls = false,
+            topologyMode = "chain",
+        )
+        assertEquals(MobileRemedyKind.OPEN_EXIT_CONFIG, credFault?.remedyKind)
     }
 }

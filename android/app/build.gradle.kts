@@ -5,7 +5,7 @@ plugins {
 
 val probeAbi = providers.gradleProperty("probeAbi").orElse("arm64-v8a").get()
 require(probeAbi in setOf("arm64-v8a", "x86_64")) { "Unsupported A0 probe ABI" }
-val developmentVersionCode = providers.gradleProperty("developmentVersionCode").orElse("4").get().toInt()
+val developmentVersionCode = providers.gradleProperty("developmentVersionCode").orElse("13").get().toInt()
 require(developmentVersionCode >= 4) { "Development versionCode must not precede version 4" }
 
 android {
@@ -19,7 +19,7 @@ android {
         minSdk = 26
         targetSdk = 37
         versionCode = developmentVersionCode
-        versionName = "0.1.0-dev.1"
+        versionName = "0.1.0-dev.2"
         testInstrumentationRunner = "dev.chaindesk.android.A0Instrumentation"
         ndk { abiFilters += probeAbi }
     }

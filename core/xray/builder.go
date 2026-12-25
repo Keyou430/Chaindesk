@@ -38,7 +38,7 @@ func RequiresXrayCoProcessor(node subscription.Node, antiDPI *AntiDPIConfig) boo
 	if xrayOpts, ok := node.Options["xray-opts"].(map[string]any); ok && len(xrayOpts) > 0 {
 		return true
 	}
-	if antiDPI != nil && (antiDPI.EnableFragment || antiDPI.EnableNoise || antiDPI.BrowserDialer != "") {
+	if antiDPI != nil && (antiDPI.EnableFragment || antiDPI.EnableNoise || antiDPI.EnableMux || antiDPI.BrowserDialer != "") {
 		return CanCompileToXray(node.Protocol)
 	}
 	return false
@@ -57,6 +57,12 @@ func CanCompileToXray(protocol string) bool {
 // BuildOutbound converts a validated Unified IR Node into an Xray Outbound JSON object,
 // porting v2rayNG's CoreOutboundBuilder rules (XHTTP, XDrive+Mux.Cool, FinalMask Fragment/Noise/UDPHop/Gecko, REALITY).
 func BuildOutbound(node subscription.Node, tag string, dialerProxyTag string, antiDPI *AntiDPIConfig) (map[string]any, error) {
+	return BuildOutboundWithOptions(node, tag, dialerProxyTag, antiDPI, false)
+}
+
+// BuildOutboundWithOptions behaves like BuildOutbound while allowing explicit opt-in insecure TLS only
+// on nodes whose original subscription declared skip-cert-verify / allowInsecure.
+func BuildOutboundWithOptions(node subscription.Node, tag string, dialerProxyTag string, antiDPI *AntiDPIConfig, allowInsecureTLS bool) (map[string]any, error) {
 	if node.Rejection != "" {
 		return nil, errors.New(node.Rejection)
 	}
@@ -214,7 +220,7 @@ func BuildOutbound(node subscription.Node, tag string, dialerProxyTag string, an
 
 	if node.Protocol != "wireguard" {
 		sniHint := populateTransport(streamSettings, node)
-		populateTLSAndReality(streamSettings, node, sniHint)
+		populateTLSAndReality(streamSettings, node, sniHint, allowInsecureTLS)
 		if dialerProxyTag != "" {
 			streamSettings["sockopt"] = map[string]any{"dialerProxy": dialerProxyTag}
 		}
@@ -397,7 +403,7 @@ func populateTransport(stream map[string]any, node subscription.Node) string {
 	return sniHint
 }
 
-func populateTLSAndReality(stream map[string]any, node subscription.Node, sniHint string) {
+func populateTLSAndReality(stream map[string]any, node subscription.Node, sniHint string, allowInsecureTLS bool) {
 	strOpt := func(key string) string {
 		v, _ := node.Options[key].(string)
 		return v
@@ -446,7 +452,7 @@ func populateTLSAndReality(stream map[string]any, node subscription.Node, sniHin
 	}
 	stream["security"] = "tls"
 	tlsSettings := map[string]any{
-		"allowInsecure": false,
+		"allowInsecure": allowInsecureTLS && node.DeclaredInsecureTLS,
 		"serverName":    sni,
 	}
 	if fp != "" {
@@ -590,6 +596,11 @@ func applyMuxSettings(outbound map[string]any, node subscription.Node, antiDPI *
 // BuildCoProcessorConfig compiles an isolated Xray JSON config exposing a local authenticated
 // loopback SOCKS5 inbound (127.0.0.1:<port>) that forwards traffic through one or more Xray outbounds.
 func BuildCoProcessorConfig(hops []subscription.Node, antiDPI *AntiDPIConfig, listenPort int, username, password string) (string, error) {
+	return BuildCoProcessorConfigWithOptions(hops, antiDPI, listenPort, username, password, false)
+}
+
+// BuildCoProcessorConfigWithOptions compiles an isolated Xray JSON config with explicit TLS opt-in handling.
+func BuildCoProcessorConfigWithOptions(hops []subscription.Node, antiDPI *AntiDPIConfig, listenPort int, username, password string, allowInsecureTLS bool) (string, error) {
 	if len(hops) == 0 {
 		return "", errors.New("XRAY_HOPS_EMPTY")
 	}
@@ -614,7 +625,7 @@ func BuildCoProcessorConfig(hops []subscription.Node, antiDPI *AntiDPIConfig, li
 		if i == 0 {
 			hopAntiDPI = antiDPI
 		}
-		ob, err := BuildOutbound(hops[i], tag, dialerTag, hopAntiDPI)
+		ob, err := BuildOutboundWithOptions(hops[i], tag, dialerTag, hopAntiDPI, allowInsecureTLS)
 		if err != nil {
 			return "", err
 		}

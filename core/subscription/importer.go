@@ -98,6 +98,7 @@ func Parse(source []byte) (Result, error) {
 		}
 		insecureHint := declaredInsecureTLS(fields)
 		node := parseNode(fields)
+		node.DeclaredInsecureTLS = insecureHint
 		if identities[node.ID] {
 			result.Duplicates++
 		} else {

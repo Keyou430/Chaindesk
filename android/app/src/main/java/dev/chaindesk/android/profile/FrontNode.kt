@@ -11,6 +11,7 @@ data class FrontNode(
     val rejection: String,
     val document: String,
     val engineHint: String = "both",
+    val declaredInsecureTls: Boolean = false,
 ) {
     companion object {
         fun from(value: JSONObject) = FrontNode(
@@ -22,6 +23,7 @@ data class FrontNode(
             rejection = value.optString("rejection"),
             document = value.toString(),
             engineHint = value.optString("engineHint", "both"),
+            declaredInsecureTls = value.optBoolean("declaredInsecureTls", false),
         )
     }
 }

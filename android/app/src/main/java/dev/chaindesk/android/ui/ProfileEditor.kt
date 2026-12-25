@@ -11,8 +11,15 @@ import java.nio.charset.CodingErrorAction
 class ProfileEditor : ViewModel() {
     var draft by mutableStateOf(ProfileData())
         private set
-    var portInput by mutableStateOf("1080")
-    var subscriptionUrl by mutableStateOf("")
+    private var portText by mutableStateOf("1080")
+    var portInput: String
+        get() = portText
+        set(value) {
+            portText = value
+            if (errorCode == "EXIT_PORT_INVALID") errorCode = null
+        }
+    private var saved by mutableStateOf(ProfileData())
+    val hasChanges: Boolean get() = draft != saved || portInput != saved.exitPort.toString()
     var errorCode by mutableStateOf<String?>(null)
         private set
     private var loadedRevision: Long? = null
@@ -20,9 +27,13 @@ class ProfileEditor : ViewModel() {
     fun load(profile: ProfileData, revision: Long) {
         if (loadedRevision == revision) return
         loadedRevision = revision
-        draft = profile
-        portInput = profile.exitPort.toString()
-        subscriptionUrl = profile.sourceUrl
+        saved = profile
+        discardChanges()
+    }
+
+    fun discardChanges() {
+        draft = saved
+        portInput = saved.exitPort.toString()
         errorCode = null
     }
 

@@ -2,7 +2,11 @@ package dev.chaindesk.android
 
 import android.app.Application
 import android.net.Uri
+import dev.chaindesk.android.profile.DeepLinkAction
+import dev.chaindesk.android.profile.DeepLinkParser
 import dev.chaindesk.android.profile.FrontNode
+import dev.chaindesk.android.profile.MobileShieldGear
+import dev.chaindesk.android.profile.NodeCatalog
 import dev.chaindesk.android.profile.ProfileData
 import dev.chaindesk.android.profile.ProfileDownloader
 import dev.chaindesk.android.profile.ProfileException
@@ -31,6 +35,7 @@ data class AppState(
     val profile: ProfileData = ProfileData(),
     val nodes: List<FrontNode> = emptyList(),
     val nodeDelays: Map<String, Long> = emptyMap(),
+    val nodeDelayErrors: Map<String, String> = emptyMap(),
     val loaded: Boolean = false,
     val busy: Boolean = false,
     val errorCode: String? = null,
@@ -85,8 +90,8 @@ class AppModel(private val application: Application) {
         try { importSource(bytes, "") } finally { bytes.fill(0) }
     }
 
-    fun importDocument(uri: Uri) = edit {
-        val bytes = application.contentResolver.openInputStream(uri)?.use { input ->
+    private fun readDocument(uri: Uri): ByteArray =
+        application.contentResolver.openInputStream(uri)?.use { input ->
             val output = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
@@ -97,10 +102,15 @@ class AppModel(private val application: Application) {
             }
             output.toByteArray()
         } ?: throw CoreFailure("FILE_READ_FAILED")
+
+    fun importDocument(uri: Uri) = edit {
+        val bytes = readDocument(uri)
         try { importSource(bytes, "") } finally { bytes.fill(0) }
     }
 
-    fun importUrl(url: String) = edit {
+    fun importUrl(url: String) = edit { downloadSubscription(url) }
+
+    private fun downloadSubscription(url: String) {
         val feed = ProfileDownloader.downloadWithMetadata(url)
         try {
             importSource(feed.bytes, url, feed.userinfoHeader, feed.updateIntervalHours)
@@ -110,59 +120,148 @@ class AppModel(private val application: Application) {
     }
 
     fun importQrImageDocument(uri: Uri) = edit {
-        val bytes = application.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw CoreFailure("FILE_READ_FAILED")
-        if (bytes.size > 10 * 1024 * 1024) throw CoreFailure("SUBSCRIPTION_TOO_LARGE")
-        val decodedText = CoreEngine.decodeQrImage(bytes)
-        val raw = decodedText.toByteArray(Charsets.UTF_8)
-        try {
-            importSource(raw, "")
-        } finally {
-            raw.fill(0)
-        }
+        val bytes = readDocument(uri)
+        val text = try { CoreEngine.decodeQrImage(bytes) } finally { bytes.fill(0) }
+        importSharedText(text)
     }
 
-    fun batchPingNodes() {
-        val validNodes = current.value.nodes.filter { it.rejection.isEmpty() }
-        if (validNodes.isEmpty() || current.value.busy) return
-        current.value = current.value.copy(busy = true, errorCode = null)
+    fun batchPingNodes() = measureNodes(selectFastest = false)
+    fun pingAndSelectFastest() = measureNodes(selectFastest = true)
+
+    @Synchronized private fun measureNodes(selectFastest: Boolean) {
+        val start = current.value
+        if (!start.loaded || start.busy) return
+        val session = sessions.state.value
+        if (selectFastest && session.active) return reportFailure("EDIT_REQUIRES_DISCONNECT")
+        val validNodes = start.nodes.filter {
+            NodeCatalog.selectable(it, if (selectFastest) start.profile.excludedFrontIds else emptySet())
+        }
+        if (validNodes.isEmpty()) return reportFailure("NO_VALID_FRONT")
+        current.value = start.copy(busy = true, errorCode = null)
         scope.launch {
             try {
-                val hosts = validNodes.map { it.server.trim() }.filter { it.isNotEmpty() }.distinct()
-                val resolvedPairs = coroutineScope {
-                    hosts.map { host ->
-                        async(Dispatchers.IO) {
-                            val ip = withTimeoutOrNull(3_000) {
-                                runCatching {
-                                    val addrs = InetAddress.getAllByName(host)
-                                    val v4 = addrs.firstOrNull { it is Inet4Address && !it.isAnyLocalAddress && !it.isMulticastAddress }
-                                    (v4 ?: addrs.firstOrNull { !it.isAnyLocalAddress && !it.isMulticastAddress })?.hostAddress
-                                }.getOrNull()
-                            }
-                            if (!ip.isNullOrBlank()) host to ip else null
-                        }
-                    }.awaitAll().filterNotNull()
+                val delays = executeBatchPing(validNodes, start.profile.allowInsecureTls)
+                if (selectFastest) {
+                    // 测速期间连接或配置可能已变化。仅在原会话仍空闲时提交本轮结果。
+                    val now = sessions.state.value
+                    if (now.active || now.generation != session.generation || current.value.revision != start.revision) {
+                        throw CoreFailure("SELECTION_CHANGED")
+                    }
+                    val best = NodeCatalog.fastest(validNodes, start.profile.excludedFrontIds, delays)
+                        ?: throw CoreFailure("NO_HEALTHY_FRONT")
+                    saveFront(best.id)
                 }
-                val resolvedHosts = JSONObject().apply {
-                    resolvedPairs.forEach { (host, ip) -> put(host, ip) }
-                }
-                val arr = org.json.JSONArray().apply { validNodes.forEach { put(JSONObject(it.document)) } }
-                val res = CoreEngine.batchPing(arr, resolvedHosts = resolvedHosts).optJSONArray("results") ?: org.json.JSONArray()
-                val delays = LinkedHashMap<String, Long>()
-                for (i in 0 until res.length()) {
-                    val obj = res.optJSONObject(i) ?: continue
-                    delays[obj.optString("nodeId")] = obj.optLong("delayMs", -1L)
-                }
-                current.value = current.value.copy(nodeDelays = delays)
             } catch (error: Exception) {
                 reportFailure(failureCode(error))
+            } catch (_: LinkageError) {
+                reportFailure("CORE_LOAD_FAILED")
             } finally {
                 current.value = current.value.copy(busy = false)
             }
         }
     }
 
-    fun importText(rawText: String) = edit {
+    fun enableInsecureTlsAndReping() {
+        if (!current.value.loaded || current.value.busy) return
+        if (sessions.state.value.active) {
+            reportFailure("EDIT_REQUIRES_DISCONNECT")
+            return
+        }
+        current.value = current.value.copy(busy = true, errorCode = null)
+        scope.launch {
+            try {
+                val updated = current.value.profile.copy(allowInsecureTls = true)
+                if (current.value.nodes.isNotEmpty() && (updated.topologyMode == "single" || updated.exitHost.isNotBlank())) {
+                    validate(updated, current.value.nodes)
+                }
+                repository.save(updated)
+                current.value = current.value.copy(
+                    profile = updated,
+                    errorCode = null,
+                    revision = current.value.revision + 1,
+                )
+                updateReady()
+                val validNodes = current.value.nodes.filter {
+                    it.rejection.isEmpty() && !NodeCatalog.isInfoAnnouncementNode(it)
+                }
+                if (validNodes.isNotEmpty()) {
+                    executeBatchPing(validNodes, allowInsecureTls = true)
+                }
+            } catch (error: Exception) {
+                reportFailure(failureCode(error))
+            } catch (_: LinkageError) {
+                reportFailure("CORE_LOAD_FAILED")
+            } finally {
+                current.value = current.value.copy(busy = false)
+            }
+        }
+    }
+
+    private suspend fun executeBatchPing(validNodes: List<FrontNode>, allowInsecureTls: Boolean): Map<String, Long> {
+        val hosts = validNodes.map { it.server.trim() }.filter { it.isNotEmpty() }.distinct()
+        val resolvedPairs = coroutineScope {
+            hosts.map { host ->
+                async(Dispatchers.IO) {
+                    val ip = withTimeoutOrNull(3_000) {
+                        runCatching {
+                            val addrs = InetAddress.getAllByName(host)
+                            val v4 = addrs.firstOrNull { it is Inet4Address && !it.isAnyLocalAddress && !it.isMulticastAddress }
+                            (v4 ?: addrs.firstOrNull { !it.isAnyLocalAddress && !it.isMulticastAddress })?.hostAddress
+                        }.getOrNull()
+                    }
+                    if (!ip.isNullOrBlank()) host to ip else null
+                }
+            }.awaitAll().filterNotNull()
+        }
+        val resolvedHosts = JSONObject().apply {
+            resolvedPairs.forEach { (host, ip) -> put(host, ip) }
+        }
+        val arr = org.json.JSONArray().apply { validNodes.forEach { put(JSONObject(it.document)) } }
+        val res = CoreEngine.batchPing(
+            arr,
+            resolvedHosts = resolvedHosts,
+            allowInsecureTls = allowInsecureTls,
+        ).optJSONArray("results") ?: org.json.JSONArray()
+        val delays = LinkedHashMap<String, Long>()
+        val delayErrors = LinkedHashMap<String, String>()
+        for (i in 0 until res.length()) {
+            val obj = res.optJSONObject(i) ?: continue
+            val nodeId = obj.optString("nodeId")
+            val errCode = obj.optString("errorCode")
+            delays[nodeId] = NodeCatalog.checkedDelay(obj.optLong("delayMs", -1L), obj.optBoolean("healthy"), errCode)
+            if (errCode.isNotEmpty()) {
+                delayErrors[nodeId] = errCode
+            }
+        }
+        current.value = current.value.copy(nodeDelays = delays, nodeDelayErrors = delayErrors)
+        return delays
+    }
+
+    fun applyShieldGear(gear: MobileShieldGear) = edit {
+        var updated = NodeCatalog.applyShieldGear(current.value.profile, gear)
+        if (updated.preset == "chinaDirect" && current.value.ruleVersion.isEmpty()) {
+            updated = updated.copy(preset = "allProxy")
+        }
+        if (current.value.nodes.isNotEmpty() && (updated.topologyMode == "single" || updated.exitHost.isNotBlank())) {
+            validate(updated, current.value.nodes)
+        }
+        repository.save(updated)
+        current.value = current.value.copy(profile = updated, errorCode = null, revision = current.value.revision + 1)
+        updateReady()
+    }
+
+    fun refreshRemoteSubscription() {
+        val url = current.value.profile.sourceUrl.trim()
+        if (!url.startsWith("https://", ignoreCase = true)) {
+            reportFailure("DOWNLOAD_URL_INVALID")
+            return
+        }
+        importUrl(url)
+    }
+
+    fun importText(rawText: String) = edit { importRawText(rawText) }
+
+    private fun importRawText(rawText: String) {
         val bytes = rawText.toByteArray(Charsets.UTF_8)
         if (bytes.isEmpty()) throw CoreFailure("SUBSCRIPTION_UNSUPPORTED")
         try { importSource(bytes, "") } finally { bytes.fill(0) }
@@ -183,6 +282,9 @@ class AppModel(private val application: Application) {
         enableNoise: Boolean,
         browserDialer: Boolean,
         enableUdp: Boolean = current.value.profile.enableUdp,
+        blockQuic: Boolean = current.value.profile.blockQuic,
+        allowInsecureTls: Boolean = current.value.profile.allowInsecureTls,
+        enableMux: Boolean = current.value.profile.enableMux,
     ) = edit {
         val packages = dev.chaindesk.android.vpn.PerAppProxyManager.normalizePackages(rawPackages, application.packageName)
         val updated = current.value.profile.copy(
@@ -194,6 +296,9 @@ class AppModel(private val application: Application) {
             enableNoise = enableNoise,
             browserDialer = browserDialer,
             enableUdp = enableUdp,
+            blockQuic = blockQuic,
+            allowInsecureTls = allowInsecureTls,
+            enableMux = enableMux,
         )
         if (current.value.nodes.isNotEmpty() && (updated.topologyMode == "single" || updated.exitHost.isNotBlank())) {
             validate(updated, current.value.nodes)
@@ -263,7 +368,15 @@ class AppModel(private val application: Application) {
             .put("exitUsername", if (p.rememberCredentials) p.exitUsername else "")
             .put("exitPassword", if (p.rememberCredentials) p.exitPassword else "")
             .put("expectedIpv4", p.expectedIpv4)
-            .put("antiDpi", JSONObject().put("enableFragment", p.enableFragment).put("enableNoise", p.enableNoise).put("enableMux", false))
+            .put(
+                "antiDpi",
+                JSONObject()
+                    .put("enableFragment", p.enableFragment)
+                    .put("enableNoise", p.enableNoise)
+                    .put("enableMux", p.enableMux),
+            )
+            .put("enableUdp", p.enableUdp)
+            .put("allowInsecureTls", p.allowInsecureTls)
             .put("perAppMode", p.perAppMode)
             .put("perAppPackages", org.json.JSONArray().apply { p.perAppPackages.forEach { put(it) } })
         return CoreEngine.sealSync(payload, passphrase)
@@ -279,7 +392,7 @@ class AppModel(private val application: Application) {
         val rawSub = if (uris.isNotEmpty()) uris.joinToString("\n") else current.value.profile.subscription
         val parsedNodes = parseNodes(rawSub)
         val hops = opened.optJSONArray("selectedHops")
-        val selectedId = if (hops != null && hops.length() > 0) hops.optString(0) else parsedNodes.firstOrNull { it.rejection.isEmpty() }?.id.orEmpty()
+        val selectedId = if (parsedNodes.isEmpty()) "" else preferredFront(parsedNodes, hops?.optString(0).orEmpty()).id
         val antiDpi = opened.optJSONObject("antiDpi")
         val pkgArr = opened.optJSONArray("perAppPackages")
         val pkgs = LinkedHashSet<String>()
@@ -289,6 +402,9 @@ class AppModel(private val application: Application) {
                 if (dev.chaindesk.android.vpn.PerAppProxyManager.isValidPackageName(pkg)) pkgs.add(pkg)
             }
         }
+        val importedUser = opened.optString("exitUsername", "")
+        val importedPass = opened.optString("exitPassword", "")
+        val hasImportedAuth = importedUser.isNotEmpty() || importedPass.isNotEmpty()
         val updated = current.value.profile.copy(
             subscription = rawSub,
             selectedFrontId = selectedId,
@@ -296,15 +412,21 @@ class AppModel(private val application: Application) {
             preset = if (opened.optString("preset") == "chinaDirect") "chinaDirect" else "allProxy",
             exitHost = opened.optString("exitHost", current.value.profile.exitHost),
             exitPort = opened.optInt("exitPort", 1080).coerceIn(1, 65535),
+            exitUsername = if (hasImportedAuth) importedUser else current.value.profile.exitUsername,
+            exitPassword = if (hasImportedAuth) importedPass else current.value.profile.exitPassword,
+            exitAuthenticationRequired = if (hasImportedAuth) true else current.value.profile.exitAuthenticationRequired,
+            rememberCredentials = if (hasImportedAuth) true else current.value.profile.rememberCredentials,
             expectedIpv4 = opened.optString("expectedIpv4", ""),
             enableFragment = antiDpi?.optBoolean("enableFragment") ?: false,
             enableNoise = antiDpi?.optBoolean("enableNoise") ?: false,
+            enableMux = antiDpi?.optBoolean("enableMux") ?: false,
+            enableUdp = opened.optBoolean("enableUdp", current.value.profile.enableUdp),
+            allowInsecureTls = opened.optBoolean("allowInsecureTls", current.value.profile.allowInsecureTls),
             perAppMode = opened.optString("perAppMode", "off").let { if (it in setOf("allow", "disallow")) it else "off" },
             perAppPackages = pkgs,
         )
         repository.save(updated)
-        current.value = current.value.copy(profile = updated, nodes = parsedNodes, errorCode = null, revision = current.value.revision + 1)
-        updateReady()
+        replaceNodes(updated, parsedNodes)
     }
 
     fun saveProfile(profile: ProfileData) = edit {
@@ -315,8 +437,12 @@ class AppModel(private val application: Application) {
         updateReady()
     }
 
-    fun selectFront(id: String) = edit {
-        if (current.value.nodes.none { it.id == id && it.rejection.isEmpty() } || id in current.value.profile.excludedFrontIds) throw CoreFailure("NO_VALID_FRONT")
+    fun selectFront(id: String) = edit { saveFront(id) }
+
+    private fun saveFront(id: String) {
+        if (current.value.nodes.none { it.id == id && NodeCatalog.selectable(it, current.value.profile.excludedFrontIds) }) {
+            throw CoreFailure("NO_VALID_FRONT")
+        }
         val profile = current.value.profile.copy(selectedFrontId = id)
         repository.save(profile)
         current.value = current.value.copy(profile = profile, errorCode = null, revision = current.value.revision + 1)
@@ -326,7 +452,8 @@ class AppModel(private val application: Application) {
     fun excludeFront(id: String, excluded: Boolean) = edit {
         val old = current.value.profile
         val exclusions = if (excluded) old.excludedFrontIds + id else old.excludedFrontIds - id
-        val selected = if (old.selectedFrontId in exclusions) current.value.nodes.firstOrNull { it.rejection.isEmpty() && it.id !in exclusions }?.id.orEmpty() else old.selectedFrontId
+        val eligible = current.value.nodes.filter { NodeCatalog.selectable(it, exclusions) }
+        val selected = eligible.firstOrNull { it.id == old.selectedFrontId }?.id ?: eligible.firstOrNull()?.id.orEmpty()
         val profile = old.copy(excludedFrontIds = exclusions, selectedFrontId = selected)
         repository.save(profile)
         current.value = current.value.copy(profile = profile, errorCode = null, revision = current.value.revision + 1)
@@ -342,38 +469,35 @@ class AppModel(private val application: Application) {
     fun resetProfile() = edit {
         verifiedRepository.clear()
         repository.clear()
-        current.value = current.value.copy(profile = ProfileData(), nodes = emptyList(), errorCode = null, revision = current.value.revision + 1)
-        updateReady()
+        replaceNodes(ProfileData(), emptyList())
     }
 
     fun clearError() { current.value = current.value.copy(errorCode = null) }
     fun reportFailure(code: String) { current.value = current.value.copy(errorCode = code) }
 
-    fun importClipboardOrDeepLink(rawText: String) {
+    fun importClipboardOrDeepLink(rawText: String) = edit { importSharedText(rawText) }
+
+    // 二维码、手输和剪贴板共用同一条导入路径，避免在 edit 内再次申请编辑锁。
+    private fun importSharedText(rawText: String) {
         val trimmed = rawText.trim()
-        if (trimmed.isEmpty()) {
-            reportFailure("SUBSCRIPTION_UNSUPPORTED")
-            return
-        }
-        when (val parsed = dev.chaindesk.android.profile.DeepLinkParser.parse(trimmed)) {
-            is dev.chaindesk.android.profile.DeepLinkAction.ImportRemoteSubscription -> importUrl(parsed.httpsUrl)
-            is dev.chaindesk.android.profile.DeepLinkAction.ImportRawShareUri -> importText(parsed.rawUri)
-            null -> importText(trimmed)
+        when (val parsed = DeepLinkParser.parse(trimmed)) {
+            is DeepLinkAction.ImportRemoteSubscription -> downloadSubscription(parsed.httpsUrl)
+            is DeepLinkAction.ImportRawShareUri -> importRawText(parsed.rawUri)
+            null -> importRawText(trimmed)
         }
     }
 
-    fun selectFastestHealthyFront(): String? {
-        val s = current.value
-        val fastest = s.nodes
-            .filter { it.rejection.isEmpty() && it.id !in s.profile.excludedFrontIds }
-            .mapNotNull { node ->
-                val ms = s.nodeDelays[node.id] ?: -1L
-                if (ms > 0) node to ms else null
-            }
-            .minByOrNull { it.second }
-            ?.first ?: return null
-        selectFront(fastest.id)
-        return "${fastest.name} (${s.nodeDelays[fastest.id]}ms)"
+    private fun preferredFront(nodes: List<FrontNode>, preferredId: String): FrontNode {
+        val eligible = nodes.filter { NodeCatalog.selectable(it, current.value.profile.excludedFrontIds) }
+        return eligible.firstOrNull { it.id == preferredId } ?: eligible.firstOrNull() ?: throw CoreFailure("NO_VALID_FRONT")
+    }
+
+    private fun replaceNodes(profile: ProfileData, nodes: List<FrontNode>) {
+        current.value = current.value.copy(
+            profile = profile, nodes = nodes, nodeDelays = emptyMap(), nodeDelayErrors = emptyMap(),
+            errorCode = null, revision = current.value.revision + 1,
+        )
+        updateReady()
     }
 
     fun trimCoreMemoryNow() {
@@ -417,7 +541,7 @@ class AppModel(private val application: Application) {
         valid: () -> Boolean, activate: () -> Boolean): Boolean {
         val previous = current.value.profile
         if (profile.copy(selectedFrontId = previous.selectedFrontId) != previous ||
-            node.id in previous.excludedFrontIds || current.value.nodes.none { it.id == node.id && it.rejection.isEmpty() }) return false
+            current.value.nodes.none { it.id == node.id && NodeCatalog.selectable(it, previous.excludedFrontIds) }) return false
         fun pending() = sessions.isProbing(generation, nativeSessionId) && valid()
         if (!pending()) return false
         val previousVerified = verifiedRepository.load()
@@ -444,7 +568,7 @@ class AppModel(private val application: Application) {
         val stored = verifiedRepository.load() ?: return null
         if (!stored.exitHost.trim().trimEnd('.').equals(profile.exitHost.trim().trimEnd('.'), ignoreCase = true) ||
             stored.exitPort != profile.exitPort || stored.preset != profile.preset || stored.expectedIpv4 != profile.expectedIpv4) return null
-        val node = current.value.nodes.firstOrNull { it.id == stored.selectedFrontId && it.rejection.isEmpty() && it.id !in profile.excludedFrontIds } ?: return null
+        val node = current.value.nodes.firstOrNull { it.id == stored.selectedFrontId && NodeCatalog.selectable(it, profile.excludedFrontIds) } ?: return null
         return profile.copy(selectedFrontId = node.id) to node
     }
 
@@ -458,17 +582,15 @@ class AppModel(private val application: Application) {
     }
 
     fun candidates(profile: ProfileData = current.value.profile): List<FrontNode> {
-        val eligible = current.value.nodes.filter { it.rejection.isEmpty() && it.id !in profile.excludedFrontIds }
+        val eligible = current.value.nodes.filter { NodeCatalog.selectable(it, profile.excludedFrontIds) }
         val selected = eligible.firstOrNull { it.id == profile.selectedFrontId }
         return if (profile.automaticFront) (listOfNotNull(selected) + eligible.filter { it.id != selected?.id }).take(3) else listOfNotNull(selected)
     }
 
     private fun importSource(bytes: ByteArray, url: String, userinfoHeader: String = "", updateIntervalHours: Int = 0) {
         val nodes = CoreEngine.importSubscription(bytes).getJSONArray("nodes").let { array -> List(array.length()) { FrontNode.from(array.getJSONObject(it)) } }
-        val valid = nodes.filter { it.rejection.isEmpty() }
-        if (valid.isEmpty()) throw CoreFailure("NO_VALID_FRONT")
         val old = current.value.profile
-        val selected = valid.firstOrNull { it.id == old.selectedFrontId && it.id !in old.excludedFrontIds } ?: valid.firstOrNull { it.id !in old.excludedFrontIds } ?: throw CoreFailure("NO_VALID_FRONT")
+        val selected = preferredFront(nodes, old.selectedFrontId)
         val nextTopology = if (old.exitHost.isBlank()) "single" else old.topologyMode
         val nextPreset = if (old.subscription.isEmpty() && current.value.ruleVersion.isNotEmpty()) "chinaDirect" else old.preset
         val profile = old.copy(
@@ -481,8 +603,7 @@ class AppModel(private val application: Application) {
             updateIntervalHours = updateIntervalHours,
         )
         repository.save(profile)
-        current.value = current.value.copy(profile = profile, nodes = nodes, errorCode = null, revision = current.value.revision + 1)
-        updateReady()
+        replaceNodes(profile, nodes)
     }
 
     private fun parseNodes(source: String): List<FrontNode> {
@@ -492,19 +613,39 @@ class AppModel(private val application: Application) {
     }
 
     private fun validate(profile: ProfileData, nodes: List<FrontNode>) {
-        val node = nodes.firstOrNull { it.id == profile.selectedFrontId && it.rejection.isEmpty() && it.id !in profile.excludedFrontIds } ?: throw CoreFailure("NO_VALID_FRONT")
-        if (profile.topologyMode == "single") {
-            if (profile.preset == "chinaDirect" && current.value.ruleVersion.isEmpty()) throw CoreFailure("RULE_RESOURCE_UNAVAILABLE")
-            val omniReq = JSONObject()
-                .put("topology", "single")
-                .put("hops", org.json.JSONArray().put(JSONObject(node.document)))
-                .put("preset", profile.preset)
-                .put("ruleVersion", current.value.ruleVersion)
-                .put("antiDpi", JSONObject().put("enableFragment", profile.enableFragment).put("enableNoise", profile.enableNoise).put("enableMux", false))
-            CoreEngine.compileOmni(omniReq)
-        } else {
-            CoreEngine.compile(chainInput(profile, node))
+        val node = nodes.firstOrNull { it.id == profile.selectedFrontId && NodeCatalog.selectable(it, profile.excludedFrontIds) } ?: throw CoreFailure("NO_VALID_FRONT")
+        if (profile.preset == "chinaDirect" && current.value.ruleVersion.isEmpty()) throw CoreFailure("RULE_RESOURCE_UNAVAILABLE")
+        val topology = if (profile.topologyMode == "single") "single" else "chain"
+        val omniReq = JSONObject()
+            .put("topology", topology)
+            .put("hops", org.json.JSONArray().put(JSONObject(node.document)))
+            .put("preset", profile.preset)
+            .put("ruleVersion", current.value.ruleVersion)
+            .put("enableUdp", profile.enableUdp)
+            .put("blockQuic", profile.blockQuic)
+            .put("allowInsecureTls", profile.allowInsecureTls)
+            .put(
+                "antiDpi",
+                JSONObject()
+                    .put("enableFragment", profile.enableFragment)
+                    .put("enableNoise", profile.enableNoise)
+                    .put("enableMux", profile.enableMux),
+            )
+        if (topology != "single") {
+            if (profile.exitHost.isBlank()) throw CoreFailure("EXIT_ADDRESS_INVALID")
+            if (profile.exitAuthenticationRequired && (profile.exitUsername.isEmpty() || profile.exitPassword.isEmpty())) {
+                throw CoreFailure("CREDENTIALS_REQUIRED")
+            }
+            omniReq.put(
+                "exit",
+                JSONObject()
+                    .put("host", profile.exitHost)
+                    .put("port", profile.exitPort)
+                    .put("username", profile.exitUsername)
+                    .put("password", profile.exitPassword),
+            )
         }
+        CoreEngine.compileOmni(omniReq)
         if (profile.expectedIpv4.isNotEmpty() && !validIpv4(profile.expectedIpv4)) throw CoreFailure("EXPECTED_IP_INVALID")
     }
 

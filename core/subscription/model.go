@@ -21,14 +21,15 @@ const (
 )
 
 type Node struct {
-	ID         string         `json:"id"`
-	Name       string         `json:"name"`
-	Protocol   string         `json:"protocol"`
-	Server     string         `json:"server"`
-	Port       int            `json:"port"`
-	Options    map[string]any `json:"options"`
-	Rejection  string         `json:"rejection"`
-	EngineHint EngineHint     `json:"engineHint,omitempty"`
+	ID                  string         `json:"id"`
+	Name                string         `json:"name"`
+	Protocol            string         `json:"protocol"`
+	Server              string         `json:"server"`
+	Port                int            `json:"port"`
+	Options             map[string]any `json:"options"`
+	Rejection           string         `json:"rejection"`
+	EngineHint          EngineHint     `json:"engineHint,omitempty"`
+	DeclaredInsecureTLS bool           `json:"declaredInsecureTls,omitempty"`
 }
 
 type Result struct {

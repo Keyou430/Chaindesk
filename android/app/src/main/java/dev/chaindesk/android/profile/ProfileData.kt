@@ -27,4 +27,8 @@ data class ProfileData(
     val enableUdp: Boolean = false,
     val subscriptionUserinfo: String = "",
     val updateIntervalHours: Int = 0,
+    // OmniProxy V5 extensions
+    val blockQuic: Boolean = true,
+    val allowInsecureTls: Boolean = false,
+    val enableMux: Boolean = false,
 )

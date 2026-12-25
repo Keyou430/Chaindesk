@@ -19,25 +19,31 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.chaindesk.android.AppModel
 import dev.chaindesk.android.AppState
 import dev.chaindesk.android.vpn.TunStackController
+import dev.chaindesk.core.CoreEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
 
 @Composable
 fun OmniToolsScreen(
     app: AppState,
     model: AppModel,
-    onImportQrImage: () -> Unit = {},
+    sessionActive: Boolean,
 ) {
-    var pasteText by rememberSaveable { mutableStateOf("") }
-    var nodeSearchQuery by rememberSaveable { mutableStateOf("") }
-    var sharedUri by rememberSaveable { mutableStateOf("") }
-    var quickNotice by rememberSaveable { mutableStateOf("") }
+    val editable = app.loaded && !app.busy && !sessionActive
+    var sharedUri by remember(app.revision) { mutableStateOf("") }
     var topology by rememberSaveable(app.revision) { mutableStateOf(app.profile.topologyMode) }
     var perAppMode by rememberSaveable(app.revision) { mutableStateOf(app.profile.perAppMode) }
     var perAppPkgs by rememberSaveable(app.revision) { mutableStateOf(app.profile.perAppPackages.joinToString(", ")) }
@@ -46,7 +52,15 @@ fun OmniToolsScreen(
     var enableNoise by rememberSaveable(app.revision) { mutableStateOf(app.profile.enableNoise) }
     var browserDialer by rememberSaveable(app.revision) { mutableStateOf(app.profile.browserDialer) }
     var enableUdp by rememberSaveable(app.revision) { mutableStateOf(app.profile.enableUdp) }
+    var blockQuic by rememberSaveable(app.revision) { mutableStateOf(app.profile.blockQuic) }
+    var allowInsecureTls by rememberSaveable(app.revision) { mutableStateOf(app.profile.allowInsecureTls) }
+    var enableMux by rememberSaveable(app.revision) { mutableStateOf(app.profile.enableMux) }
     var showAppPicker by rememberSaveable { mutableStateOf(false) }
+    var unlockProbeAddr by rememberSaveable { mutableStateOf("127.0.0.1:10808") }
+    var probingUnlock by rememberSaveable { mutableStateOf(false) }
+    var unlockFeedback by rememberSaveable { mutableStateOf("") }
+    var unlockResultsRaw by rememberSaveable { mutableStateOf("") }
+    val uiScope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
 
     if (showAppPicker) {
@@ -61,8 +75,8 @@ fun OmniToolsScreen(
         )
     }
 
-    var syncPassphrase by rememberSaveable { mutableStateOf("") }
-    var syncBundle by rememberSaveable { mutableStateOf("") }
+    var syncPassphrase by remember { mutableStateOf("") }
+    var syncBundle by remember { mutableStateOf("") }
     var syncFeedback by rememberSaveable { mutableStateOf("") }
     var ruleManifestUrl by rememberSaveable { mutableStateOf("") }
     var ruleGeoipUrl by rememberSaveable { mutableStateOf("") }
@@ -77,126 +91,26 @@ fun OmniToolsScreen(
             .padding(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        ScreenHeading(
-            "工具箱",
-            "剪贴板/二维码导入，以及按需展开的分应用代理、抗阻断与跨端加密同步。",
-        )
-
-        app.errorCode?.let { code ->
-            ErrorNotice(code, model::clearError)
-        }
-        if (quickNotice.isNotEmpty()) {
-            StatusBadge(label = quickNotice)
-        }
-
-        // 1. Universal Share URI / Base64 / Xray JSON Import & Export
-        Section("剪贴板、二维码与节点导入") {
-            OutlinedTextField(
-                value = pasteText,
-                onValueChange = { pasteText = it },
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2,
-                maxLines = 5,
-                label = { Text("粘贴 HTTPS 订阅、vless/vmess/hy2/anytls/ss 分享链、Base64 或 YAML") },
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(onClick = {
-                    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
-                    val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                    if (clip.isNotBlank()) {
-                        pasteText = clip
-                        model.importClipboardOrDeepLink(clip)
-                        quickNotice = "已读取剪贴板并提交智能解析"
-                    } else {
-                        quickNotice = "剪贴板为空，请先复制订阅链接或节点分享链"
-                    }
-                }) { Text("剪贴板一键导入") }
-                OutlinedButton(onClick = { model.importClipboardOrDeepLink(pasteText) }) { Text("解析文本框") }
-                OutlinedButton(onClick = onImportQrImage) { Text("识别二维码图片") }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                OutlinedButton(onClick = model::batchPingNodes) { Text("批量真连接测速") }
-                if (app.nodeDelays.isNotEmpty()) {
-                    OutlinedButton(onClick = {
-                        val picked = model.selectFastestHealthyFront()
-                        if (picked != null) quickNotice = "已优选最低延迟节点：$picked"
-                    }) {
-                        Text("优选最快节点")
-                    }
+        ScreenHeading("工具", if (sessionActive) "修改配置或恢复同步前，请先断开连接。" else "按需调整高级设置，或在设备间同步配置。")
+        app.errorCode?.let { ErrorNotice(it, model::clearError) }
+        if (app.nodes.isNotEmpty()) {
+            ExpandableSection("导出当前节点", subtitle = "分享链接可能包含凭证，请妥善保管") {
+                OutlinedButton(
+                    onClick = {
+                        if (sharedUri.isNotEmpty()) sharedUri = ""
+                        else sharedUri = model.exportSelectedUri().orEmpty()
+                    },
+                    enabled = app.loaded && !app.busy && app.profile.selectedFrontId.isNotBlank(),
+                ) { Text(if (sharedUri.isEmpty()) "显示分享链接" else "隐藏分享链接") }
+                if (sharedUri.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = sharedUri, onValueChange = {}, readOnly = true,
+                        modifier = Modifier.fillMaxWidth(), maxLines = 4, label = { Text("节点分享链接") },
+                    )
                 }
-                OutlinedButton(onClick = { sharedUri = model.exportSelectedUri().orEmpty() }) {
-                    Text("导出当前节点 URI")
-                }
-            }
-
-            if (app.profile.subscriptionUserinfo.isNotEmpty()) {
-                SupportingText(
-                    "订阅流量头: ${app.profile.subscriptionUserinfo}" +
-                        if (app.profile.updateIntervalHours > 0) " · 更新周期 ${app.profile.updateIntervalHours}h" else "",
-                )
-            }
-
-            if (app.nodes.isNotEmpty()) {
-                OutlinedTextField(
-                    value = nodeSearchQuery,
-                    onValueChange = { nodeSearchQuery = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("快速检索并点选节点（按测速延迟升序）") },
-                )
-                val filteredSorted = app.nodes
-                    .filter { n ->
-                        n.rejection.isEmpty() && (
-                            nodeSearchQuery.isBlank() ||
-                                n.name.contains(nodeSearchQuery.trim(), ignoreCase = true) ||
-                                n.protocol.contains(nodeSearchQuery.trim(), ignoreCase = true) ||
-                                n.server.contains(nodeSearchQuery.trim(), ignoreCase = true)
-                        )
-                    }
-                    .sortedBy { n ->
-                        val ms = app.nodeDelays[n.id] ?: -1L
-                        if (ms > 0) ms else Long.MAX_VALUE
-                    }
-                    .take(10)
-                if (filteredSorted.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        filteredSorted.forEach { n ->
-                            val ms = app.nodeDelays[n.id] ?: -1L
-                            val isSelected = n.id == app.profile.selectedFrontId
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { model.selectFront(n.id) },
-                                label = {
-                                    Text("${n.name}${if (ms > 0) " · ${ms}ms" else ""}")
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (sharedUri.isNotEmpty()) {
-                OutlinedTextField(
-                    value = sharedUri,
-                    onValueChange = {},
-                    readOnly = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("标准分享 URI（可跨端粘贴导入）") },
-                )
             }
         }
 
-        // 2. Dual-Core Anti-DPI + TUN Stack + Per-App Proxy
         ExpandableSection(
             title = "分应用代理、防阻断与双核参数",
             subtitle = "按需调整白名单/黑名单、TLS 分片与 TUN 引擎栈",
@@ -208,21 +122,25 @@ fun OmniToolsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 FilterChip(
+                    enabled = editable,
                     selected = topology == "single",
                     onClick = { topology = "single" },
                     label = { Text("普通单跳直连") },
                 )
                 FilterChip(
+                    enabled = editable,
                     selected = topology == "chain",
                     onClick = { topology = "chain" },
                     label = { Text("固定出口链式") },
                 )
                 FilterChip(
+                    enabled = editable,
                     selected = tunStack == TunStackController.STACK_SING_TUN,
                     onClick = { tunStack = TunStackController.STACK_SING_TUN },
                     label = { Text("TUN: sing-tun") },
                 )
                 FilterChip(
+                    enabled = editable,
                     selected = tunStack == TunStackController.STACK_HEV_TUNNEL,
                     onClick = { tunStack = TunStackController.STACK_HEV_TUNNEL },
                     label = { Text("TUN: hev-socks5") },
@@ -233,29 +151,50 @@ fun OmniToolsScreen(
                 title = "Xray TLS / REALITY 握手分片 (Fragment)",
                 description = "拆分 TLS ClientHello 绕过 SNI 深度包检测阻断",
                 checked = enableFragment,
-                enabled = !app.busy,
+                enabled = editable,
                 onChange = { enableFragment = it },
             )
             ToggleRow(
                 title = "Xray UDP 抗特征噪声 (FinalMask Noise)",
                 description = "对抗 QUIC / WireGuard / HY2 握手协议指纹识别",
                 checked = enableNoise,
-                enabled = !app.busy,
+                enabled = editable,
                 onChange = { enableNoise = it },
             )
             ToggleRow(
                 title = "Android Conscrypt 原生浏览器指纹拨号",
                 description = "复用系统 TLS 栈指纹服务 XHTTP 传输层",
                 checked = browserDialer,
-                enabled = !app.busy,
+                enabled = editable,
                 onChange = { browserDialer = it },
             )
             ToggleRow(
                 title = "启用受控 UDP / QUIC 流量转发",
                 description = "允许游戏、语音与 HTTP/3 QUIC 流量经隧道转发",
                 checked = enableUdp,
-                enabled = !app.busy,
+                enabled = editable,
                 onChange = { enableUdp = it },
+            )
+            ToggleRow(
+                title = "阻断 QUIC 与 853 加密 DNS 侧漏",
+                description = "强制浏览器回退 HTTPS/TCP 走代理，避免 HTTP/3 直连泄漏",
+                checked = blockQuic,
+                enabled = editable,
+                onChange = { blockQuic = it },
+            )
+            ToggleRow(
+                title = "兼容机场自签证书节点 (skip-cert-verify)",
+                description = "仅对原订阅已声明自签证书的伪装节点放行 TLS 校验",
+                checked = allowInsecureTls,
+                enabled = editable,
+                onChange = { allowInsecureTls = it },
+            )
+            ToggleRow(
+                title = "启用 Xray Mux.Cool 多路并发复用",
+                description = "通过单条 TLS/REALITY 连接复用多路小包请求，降低握手开销",
+                checked = enableMux,
+                enabled = editable,
+                onChange = { enableMux = it },
             )
 
             SupportingText("分应用代理策略 (Per-App VPN)")
@@ -265,6 +204,7 @@ fun OmniToolsScreen(
             ) {
                 listOf("off" to "全局应用接管", "allow" to "仅代理白名单", "disallow" to "绕过黑名单").forEach { (mode, label) ->
                     FilterChip(
+                        enabled = editable,
                         selected = perAppMode == mode,
                         onClick = { perAppMode = mode },
                         label = { Text(label) },
@@ -273,12 +213,14 @@ fun OmniToolsScreen(
             }
             if (perAppMode != "off") {
                 OutlinedButton(
+                    enabled = editable,
                     onClick = { showAppPicker = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text("可视化勾选已安装应用 (AppPicker)")
                 }
                 OutlinedTextField(
+                    enabled = editable,
                     value = perAppPkgs,
                     onValueChange = { perAppPkgs = it },
                     modifier = Modifier.fillMaxWidth(),
@@ -318,12 +260,95 @@ fun OmniToolsScreen(
                         enableNoise = enableNoise,
                         browserDialer = browserDialer,
                         enableUdp = enableUdp,
+                        blockQuic = blockQuic,
+                        allowInsecureTls = allowInsecureTls,
+                        enableMux = enableMux,
                     )
-                    quickNotice = "全能双核参数已加密保存"
                 },
+                enabled = editable,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp),
             ) {
-                Text("保存全能引擎参数")
+                Text("保存高级设置")
+            }
+        }
+
+        // 2b. AI & Streaming Unlock Probe (Port-Isolated Check)
+        ExpandableSection(
+            title = "AI / 流媒体解锁实测",
+            subtitle = "经本地 SOCKS5 代理端口验证 Claude / ChatGPT / Gemini 可用性与地区",
+            initiallyExpanded = false,
+        ) {
+            SupportingText("请先启动上方「纯端口模式 (10808)」或输入已运行的本地 SOCKS5 端口执行探测。")
+            OutlinedTextField(
+                value = unlockProbeAddr,
+                onValueChange = { unlockProbeAddr = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("本地 SOCKS5 探测地址") },
+            )
+            Button(
+                onClick = {
+                    val targetAddr = unlockProbeAddr.trim()
+                    if (targetAddr.isEmpty()) {
+                        unlockFeedback = "请输入本地 SOCKS5 地址"
+                        return@Button
+                    }
+                    probingUnlock = true
+                    unlockFeedback = ""
+                    uiScope.launch {
+                        val res = runCatching {
+                            withContext(Dispatchers.IO) { CoreEngine.probeUnlock(targetAddr) }
+                        }
+                        probingUnlock = false
+                        res.onSuccess { obj ->
+                            val arr = obj.optJSONArray("results") ?: JSONArray()
+                            unlockResultsRaw = arr.toString()
+                            unlockFeedback = "已完成 ${arr.length()} 项 AI 与流媒体解锁实测"
+                        }.onFailure { err ->
+                            unlockFeedback = "探测失败：${err.message}"
+                        }
+                    }
+                },
+                enabled = !probingUnlock,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Text(if (probingUnlock) "正在探测中..." else "开始解锁实测")
+            }
+            if (unlockFeedback.isNotEmpty()) {
+                SupportingText(unlockFeedback)
+            }
+            if (unlockResultsRaw.isNotEmpty()) {
+                val resultsArr = runCatching { JSONArray(unlockResultsRaw) }.getOrNull() ?: JSONArray()
+                for (idx in 0 until resultsArr.length()) {
+                    val item = resultsArr.optJSONObject(idx) ?: continue
+                    val svc = item.optString("service")
+                    val status = item.optString("status")
+                    val region = item.optString("region")
+                    val ms = item.optLong("latencyMs", 0L)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(svc, style = MaterialTheme.typography.bodyMedium)
+                            SupportingText("${region.ifBlank { "--" }} · ${ms}ms")
+                        }
+                        StatusBadge(
+                            label = status.uppercase(),
+                            containerColor = when (status) {
+                                "unlocked" -> MaterialTheme.colorScheme.primaryContainer
+                                "restricted", "risky_challenge" -> MaterialTheme.colorScheme.tertiaryContainer
+                                else -> MaterialTheme.colorScheme.errorContainer
+                            },
+                            contentColor = when (status) {
+                                "unlocked" -> MaterialTheme.colorScheme.onPrimaryContainer
+                                "restricted", "risky_challenge" -> MaterialTheme.colorScheme.onTertiaryContainer
+                                else -> MaterialTheme.colorScheme.onErrorContainer
+                            },
+                        )
+                    }
+                }
             }
         }
 
@@ -357,8 +382,9 @@ fun OmniToolsScreen(
                 OutlinedButton(
                     onClick = {
                         model.importSyncBundle(syncBundle, syncPassphrase)
-                        syncFeedback = "已提交解密并恢复跨端配置"
+                        syncFeedback = ""
                     },
+                    enabled = editable && syncBundle.isNotBlank() && syncPassphrase.isNotEmpty(),
                     modifier = Modifier.weight(1f),
                 ) { Text("解密恢复配置") }
             }

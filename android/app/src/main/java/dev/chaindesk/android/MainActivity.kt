@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModelProvider
 import dev.chaindesk.android.diagnostics.DiagnosticPreview
 import dev.chaindesk.android.diagnostics.DiagnosticsExporter
+import dev.chaindesk.android.profile.NodeCatalog
 import dev.chaindesk.android.session.SessionIntent
 import dev.chaindesk.android.session.SessionPhase
 import dev.chaindesk.android.ui.ChainDeskApp
@@ -110,7 +111,7 @@ class MainActivity : ComponentActivity() {
     private fun requestConnection(front: String?) {
         val state = model.state.value
         if (!state.loaded || state.busy) { model.reportFailure("PROFILE_BUSY"); return }
-        if (front != null && state.nodes.none { it.id == front && it.rejection.isEmpty() && it.id !in state.profile.excludedFrontIds }) {
+        if (front != null && state.nodes.none { it.id == front && NodeCatalog.selectable(it, state.profile.excludedFrontIds) }) {
             model.reportFailure("NO_VALID_FRONT"); return
         }
         if (model.sessions.state.value.phase in setOf(SessionPhase.Connecting, SessionPhase.Probing, SessionPhase.Disconnecting)) return

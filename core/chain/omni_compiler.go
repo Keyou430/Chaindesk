@@ -1,6 +1,7 @@
 package chain
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -9,6 +10,24 @@ import (
 	"github.com/omniproxy/core/subscription"
 	"github.com/omniproxy/core/xray"
 )
+
+//go:embed pinned_domains.json
+var rawPinnedDomains []byte
+
+var pinnedProxyDomainSuffixes []string
+
+func init() {
+	if err := json.Unmarshal(rawPinnedDomains, &pinnedProxyDomainSuffixes); err != nil {
+		panic("invalid embedded pinned_domains.json: " + err.Error())
+	}
+}
+
+// PinnedProxyDomainSuffixes returns a defensive copy of the anti-leak and AI domain suffixes.
+func PinnedProxyDomainSuffixes() []string {
+	out := make([]string, len(pinnedProxyDomainSuffixes))
+	copy(out, pinnedProxyDomainSuffixes)
+	return out
+}
 
 type TopologyMode string
 
@@ -27,6 +46,8 @@ type OmniInput struct {
 	Bridge           *xray.BridgeCredentials `json:"bridge,omitempty"`
 	PreferXrayDirect bool                    `json:"preferXrayDirect,omitempty"`
 	EnableUDP        bool                    `json:"enableUdp,omitempty"`
+	BlockQuic        bool                    `json:"blockQuic,omitempty"`
+	AllowInsecureTLS bool                    `json:"allowInsecureTls,omitempty"`
 }
 
 type OmniResult struct {
@@ -116,7 +137,7 @@ func CompileOmni(input OmniInput) (OmniResult, error) {
 			}
 			bridge = &allocated
 		}
-		xrayCfg, err := xray.BuildCoProcessorConfig(validatedHops, input.AntiDPI, bridge.Port, bridge.Username, bridge.Password)
+		xrayCfg, err := xray.BuildCoProcessorConfigWithOptions(validatedHops, input.AntiDPI, bridge.Port, bridge.Username, bridge.Password, input.AllowInsecureTLS)
 		if err != nil {
 			return OmniResult{}, err
 		}
@@ -153,7 +174,7 @@ func CompileOmni(input OmniInput) (OmniResult, error) {
 			bridge = &allocated
 		}
 		var err error
-		xrayCfg, err = xray.BuildCoProcessorConfig(validatedHops[:xrayEnd], input.AntiDPI, bridge.Port, bridge.Username, bridge.Password)
+		xrayCfg, err = xray.BuildCoProcessorConfigWithOptions(validatedHops[:xrayEnd], input.AntiDPI, bridge.Port, bridge.Username, bridge.Password, input.AllowInsecureTLS)
 		if err != nil {
 			return OmniResult{}, err
 		}
@@ -180,6 +201,9 @@ func CompileOmni(input OmniInput) (OmniResult, error) {
 			hopName := "CHAIN_DESK_NODE_" + strconv.Itoa(idx) + "_" + hop.ID
 			hopOpts["name"] = hopName
 			hopOpts["udp"] = input.EnableUDP
+			if input.AllowInsecureTLS && hop.DeclaredInsecureTLS {
+				hopOpts["skip-cert-verify"] = true
+			}
 			hopOpts["dialer-proxy"] = lastGroupName
 			mihomoProxies = append(mihomoProxies, hopOpts)
 			groupName := "CHAIN_HOP_" + strconv.Itoa(idx)
@@ -199,6 +223,9 @@ func CompileOmni(input OmniInput) (OmniResult, error) {
 			}
 			hopOpts["name"] = hopName
 			hopOpts["udp"] = input.EnableUDP
+			if input.AllowInsecureTLS && hop.DeclaredInsecureTLS {
+				hopOpts["skip-cert-verify"] = true
+			}
 			if lastGroupName != "" {
 				hopOpts["dialer-proxy"] = lastGroupName
 			}
@@ -247,7 +274,7 @@ func CompileOmni(input OmniInput) (OmniResult, error) {
 		targetGroup = "CHAIN_DESK_EXIT"
 	}
 
-	doc := buildMihomoDocument(mihomoProxies, proxyGroups, targetGroup, input.Preset, input.EnableUDP)
+	doc := buildMihomoDocument(mihomoProxies, proxyGroups, targetGroup, input.Preset, input.EnableUDP, input.BlockQuic)
 	encoded, err := json.Marshal(doc)
 	if err != nil {
 		return OmniResult{}, errors.New("CHAIN_COMPILE_FAILED")
@@ -314,16 +341,27 @@ func cloneMapWithoutXrayOpts(src map[string]any) map[string]any {
 	return out
 }
 
-func buildMihomoDocument(proxies []map[string]any, groups []map[string]any, targetGroup, preset string, enableUDP bool) map[string]any {
+func buildMihomoDocument(proxies []map[string]any, groups []map[string]any, targetGroup, preset string, enableUDP, blockQuic bool) map[string]any {
 	var rules []string
 	if !enableUDP {
 		rules = append(rules, "NETWORK,udp,REJECT")
+	}
+	if blockQuic {
+		if enableUDP {
+			rules = append(rules, "AND,((NETWORK,UDP),(DST-PORT,443)),REJECT")
+		}
+		rules = append(rules, "DST-PORT,853,REJECT")
 	}
 	rules = append(rules,
 		"DOMAIN,www.gstatic.com,"+targetGroup,
 		"DOMAIN,cp.cloudflare.com,"+targetGroup,
 		"DOMAIN,api.ipify.org,"+targetGroup,
 		"DOMAIN,www.cloudflare.com,"+targetGroup,
+	)
+	for _, domain := range pinnedProxyDomainSuffixes {
+		rules = append(rules, "DOMAIN-SUFFIX,"+domain+","+targetGroup)
+	}
+	rules = append(rules,
 		"DOMAIN,localhost,DIRECT",
 		"DOMAIN-SUFFIX,local,DIRECT",
 		"IP-CIDR,127.0.0.0/8,DIRECT,no-resolve",
@@ -333,19 +371,58 @@ func buildMihomoDocument(proxies []map[string]any, groups []map[string]any, targ
 		"IP-CIDR,169.254.0.0/16,DIRECT,no-resolve",
 		"MATCH,"+targetGroup,
 	)
+	overseasDoH := []string{
+		"https://1.1.1.1/dns-query#" + targetGroup,
+		"https://8.8.8.8/dns-query#" + targetGroup,
+	}
 	dns := map[string]any{
 		"enable":                  true,
 		"enhanced-mode":           "redir-host",
 		"ipv6":                    false,
 		"prefer-h3":               false,
+		"respect-rules":           true,
+		"use-hosts":               false,
+		"use-system-hosts":        false,
 		"default-nameserver":      []string{"223.5.5.5", "119.29.29.29"},
 		"proxy-server-nameserver": []string{"223.5.5.5", "119.29.29.29"},
-		"nameserver":              []string{"https://1.1.1.1/dns-query#" + targetGroup},
+		"nameserver":              overseasDoH,
 	}
 	if preset == "chinaDirect" {
+		directDoH := []string{
+			"https://dns.alidns.com/dns-query#DIRECT",
+			"https://doh.pub/dns-query#DIRECT",
+		}
 		rules = append(rules[:len(rules)-1], "GEOSITE,cn,DIRECT", "GEOIP,CN,DIRECT,no-resolve", "MATCH,"+targetGroup)
-		dns["direct-nameserver"] = []string{"https://dns.alidns.com/dns-query#DIRECT"}
-		dns["nameserver-policy"] = map[string]any{"geosite:cn": []string{"https://dns.alidns.com/dns-query#DIRECT"}}
+		dns["direct-nameserver"] = directDoH
+		dns["direct-nameserver-follow-policy"] = false
+		policy := make(map[string]any, len(pinnedProxyDomainSuffixes)+1)
+		for _, domain := range pinnedProxyDomainSuffixes {
+			policy["+."+domain] = overseasDoH
+		}
+		policy["geosite:cn"] = directDoH
+		dns["nameserver-policy"] = policy
+	}
+	sniffer := map[string]any{
+		"enable":               true,
+		"force-dns-mapping":    true,
+		"parse-pure-ip":        true,
+		"override-destination": true,
+		"sniff": map[string]any{
+			"HTTP": map[string]any{
+				"ports":                []string{"80", "8080-8880"},
+				"override-destination": true,
+			},
+			"TLS": map[string]any{
+				"ports": []string{"443", "8443"},
+			},
+			"QUIC": map[string]any{
+				"ports": []string{"443", "8443"},
+			},
+		},
+		"skip-domain": []string{
+			"Mijia Cloud",
+			"+.push.apple.com",
+		},
 	}
 	return map[string]any{
 		"mode":              "rule",
@@ -359,6 +436,7 @@ func buildMihomoDocument(proxies []map[string]any, groups []map[string]any, targ
 		"profile":           map[string]any{"store-selected": false, "store-fake-ip": false},
 		"tun":               map[string]any{"enable": false},
 		"dns":               dns,
+		"sniffer":           sniffer,
 		"proxies":           proxies,
 		"proxy-groups":      groups,
 		"rules":             rules,

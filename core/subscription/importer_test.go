@@ -1,6 +1,7 @@
 package subscription_test
 
 import (
+	"encoding/base64"
 	"os"
 	"strings"
 	"testing"
@@ -211,5 +212,38 @@ func TestPrioritizesStrictTLSNodesAheadOfSkipCertVerify(t *testing.T) {
 		if _, exists := result.Nodes[i].Options["skip-cert-verify"]; exists {
 			t.Fatalf("skip-cert-verify escaped into node %s options", result.Nodes[i].Name)
 		}
+	}
+}
+
+func TestParseURIAndXrayJSONPreserveDeclaredInsecureTLS(t *testing.T) {
+	vlessURI := "vless://11111111-1111-1111-1111-111111111111@vless.example.com:443?security=tls&sni=cdn.example.com&allowInsecure=True#SingleInsecure"
+	node, ok := subscription.ParseURI(vlessURI)
+	if !ok || node.Rejection != "" || !node.DeclaredInsecureTLS {
+		t.Fatalf("expected single ParseURI with allowInsecure=True to mark DeclaredInsecureTLS: ok=%v node=%+v", ok, node)
+	}
+	if _, leaked := node.Options["skip-cert-verify"]; leaked {
+		t.Fatalf("skip-cert-verify leaked into URI options")
+	}
+
+	trojanURI := "trojan://pass123@trojan.example.com:443?skip-cert-verify=1#TrojanSkipCert"
+	tNode, ok := subscription.ParseURI(trojanURI)
+	if !ok || tNode.Rejection != "" || !tNode.DeclaredInsecureTLS {
+		t.Fatalf("expected ParseURI with skip-cert-verify=1 to mark DeclaredInsecureTLS: ok=%v node=%+v", ok, tNode)
+	}
+
+	vmessJSON := `{"v":"2","ps":"LegacyVMess","add":"vm.example.com","port":"443","id":"11111111-1111-1111-1111-111111111111","aid":"0","net":"ws","tls":"tls","allowInsecure":true}`
+	vmessURI := "vmess://" + base64.StdEncoding.EncodeToString([]byte(vmessJSON))
+	vmNode, ok := subscription.ParseURI(vmessURI)
+	if !ok || vmNode.Rejection != "" || !vmNode.DeclaredInsecureTLS {
+		t.Fatalf("expected legacy vmess:// JSON with allowInsecure=true to mark DeclaredInsecureTLS: ok=%v node=%+v", ok, vmNode)
+	}
+
+	xrayDoc := `{"outbounds":[{"protocol":"vless","tag":"xj-insecure","settings":{"vnext":[{"address":"xj.example.com","port":443,"users":[{"id":"11111111-1111-1111-1111-111111111111","encryption":"none"}]}]},"streamSettings":{"network":"ws","security":"tls","tlsSettings":{"serverName":"sni.example.com","allowInsecure":true}}}]}`
+	parsed, err := subscription.Parse([]byte(xrayDoc))
+	if err != nil || len(parsed.Nodes) != 1 || parsed.Nodes[0].Rejection != "" || !parsed.Nodes[0].DeclaredInsecureTLS {
+		t.Fatalf("expected Xray JSON tlsSettings.allowInsecure=true to mark DeclaredInsecureTLS: parsed=%+v err=%v", parsed, err)
+	}
+	if _, leaked := parsed.Nodes[0].Options["skip-cert-verify"]; leaked {
+		t.Fatalf("skip-cert-verify leaked into Xray JSON node options")
 	}
 }

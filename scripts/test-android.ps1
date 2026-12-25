@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $androidRoot = Join-Path $OmniRoot 'android'
 
 Write-Host "=== Running Android Gradle Unit Tests, Lint & Debug APK Assembly ($Abi) ==="
-& (Join-Path $androidRoot 'gradlew.bat') -p $androidRoot --no-daemon --offline "-PprobeAbi=$Abi" "-PdevelopmentVersionCode=12" :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+& (Join-Path $androidRoot 'gradlew.bat') -p $androidRoot --no-daemon --offline "-PprobeAbi=$Abi" :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 if ($LASTEXITCODE -ne 0) {
     throw "Android Gradle verification failed with exit code $LASTEXITCODE"
 }

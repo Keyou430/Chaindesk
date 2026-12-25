@@ -51,3 +51,17 @@ func TestStartCoProcessorWithStagedXrayBinary(t *testing.T) {
 		t.Fatalf("expected co-processor to be stopped")
 	}
 }
+
+func TestDecideEngineModeEngagesXrayForMuxPreset(t *testing.T) {
+	node := subscription.Node{
+		ID:         "trojan-mux-1",
+		Name:       "HK Trojan",
+		Protocol:   "trojan",
+		Server:     "hk.example.com",
+		Port:       443,
+		EngineHint: subscription.EngineBoth,
+	}
+	if got := DecideEngineMode([]subscription.Node{node}, &AntiDPIConfig{EnableMux: true}, false); got != ModeHybridXrayMihomo {
+		t.Fatalf("expected ModeHybridXrayMihomo when EnableMux is true, got %s", got)
+	}
+}

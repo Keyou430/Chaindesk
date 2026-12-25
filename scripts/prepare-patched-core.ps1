@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory=$true)][string]$ModuleCache,
     [Parameter(Mandatory=$true)][string]$OutputDirectory
 )
@@ -6,6 +6,23 @@ param(
 $ErrorActionPreference = 'Stop'
 $OmniRoot = Split-Path $PSScriptRoot -Parent
 $patches = Get-Content -LiteralPath (Join-Path $OmniRoot 'core/patches/android-a0.json') -Encoding UTF8 -Raw | ConvertFrom-Json
+# 新缓存还没有补丁源文件时，仅拉取清单指定的模块版本，后续仍逐个校验源文件。
+$missingModules = @($patches.files | Where-Object {
+    -not (Test-Path -LiteralPath (Join-Path $ModuleCache $_.modulePath) -PathType Leaf)
+} | ForEach-Object {
+    if ($_.modulePath -notmatch '^(.+@[^/]+)/') { throw 'Invalid pinned module path' }
+    $Matches[1]
+} | Sort-Object -Unique)
+if ($missingModules.Count) {
+    $priorCache = $env:GOMODCACHE
+    try {
+        $env:GOMODCACHE = $ModuleCache
+        & go -C (Join-Path $OmniRoot 'core') mod download @missingModules
+        if ($LASTEXITCODE) { throw 'Failed to download pinned Go patch sources' }
+    } finally {
+        $env:GOMODCACHE = $priorCache
+    }
+}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $sourceRoot = Join-Path $OutputDirectory ([guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $sourceRoot | Out-Null

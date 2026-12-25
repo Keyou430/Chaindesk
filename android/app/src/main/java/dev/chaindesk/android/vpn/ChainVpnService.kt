@@ -235,7 +235,9 @@ class ChainVpnService : VpnService(), PlatformCallbacks {
                 .addDnsServer("172.29.0.2")
                 .setUnderlyingNetworks(arrayOf(network))
                 .setBlocking(false)
-            val effectiveMode = if (profile.perAppMode == "off" && (profile.enableFragment || profile.enableNoise)) {
+            // When perAppMode == "off", still apply "disallow" with only selfPkg excluded so
+            // Xray co-processor sockets and standalone ping probes cannot loop back into TUN.
+            val effectiveMode = if (profile.perAppMode == "off") {
                 "disallow"
             } else {
                 profile.perAppMode

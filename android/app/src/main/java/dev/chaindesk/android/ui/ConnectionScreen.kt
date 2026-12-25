@@ -1,6 +1,5 @@
 package dev.chaindesk.android.ui
 
-import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -32,16 +31,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.chaindesk.android.AppState
+import dev.chaindesk.android.profile.MobileRemedyKind
+import dev.chaindesk.android.profile.MobileShieldGear
+import dev.chaindesk.android.profile.NodeCatalog
+import dev.chaindesk.android.profile.NodeRegion
 import dev.chaindesk.android.profile.QuickExitParser
 import dev.chaindesk.android.session.SessionPhase
 import dev.chaindesk.android.session.SessionState
@@ -54,44 +54,61 @@ internal fun ConnectionScreen(
     onDisconnect: () -> Unit,
     onSelectFront: (String) -> Unit,
     onOpenProfile: () -> Unit,
-    onOpenOmniTools: () -> Unit = {},
-    onToggleTopology: ((String) -> Unit)? = null,
-    onSetPreset: ((String) -> Unit)? = null,
-    onImportClipboard: ((String) -> Unit)? = null,
-    onImportQrImage: (() -> Unit)? = null,
-    onSaveQuickExit: ((String, Int, String, String) -> Unit)? = null,
-    onBatchPing: (() -> Unit)? = null,
-    onPickFastest: (() -> Unit)? = null,
+    onImportFile: () -> Unit,
+    onToggleTopology: (String) -> Unit,
+    onSetPreset: (String) -> Unit,
+    onImportText: (String) -> Unit,
+    onImportQrImage: () -> Unit,
+    onSaveQuickExit: (String, Int, String, String) -> Unit,
+    onBatchPing: () -> Unit,
+    onPickFastest: () -> Unit,
+    onApplyShieldGear: (MobileShieldGear) -> Unit,
+    onEnableInsecureTlsAndReping: () -> Unit,
     onDismissError: () -> Unit,
 ) {
     var showFronts by remember { mutableStateOf(false) }
     var pickerQuery by rememberSaveable { mutableStateOf("") }
-    var quickExitInput by rememberSaveable { mutableStateOf("") }
-    var localHint by rememberSaveable { mutableStateOf<String?>(null) }
-    val context = LocalContext.current
-
+    var selectedRegionCode by rememberSaveable { mutableStateOf(NodeRegion.ALL.code) }
+    var showExit by remember { mutableStateOf(false) }
+    var confirmTls by remember { mutableStateOf(false) }
+    val partitioned = remember(app.nodes) { NodeCatalog.partitionNodes(app.nodes) }
+    val cleanNodes = partitioned.cleanNodes
+    val incompatibleNodes = partitioned.incompatibleNodes
+    val regionPills = remember(cleanNodes) { NodeCatalog.groupAvailableRegions(cleanNodes) }
+    val availableCount = remember(cleanNodes, app.profile.excludedFrontIds) {
+        cleanNodes.count { it.id !in app.profile.excludedFrontIds }
+    }
     val isSingleHop = app.profile.topologyMode == "single"
-    val selectedId = if (session.active) session.frontId else app.profile.selectedFrontId
-    val front = app.nodes.firstOrNull { it.id == selectedId }
+    val selectedId = if (session.active) session.frontId.ifEmpty { app.profile.selectedFrontId } else app.profile.selectedFrontId
+    val front = cleanNodes.firstOrNull { it.id == selectedId && it.id !in app.profile.excludedFrontIds }
     val frontDelay = front?.let { app.nodeDelays[it.id] }
-    val canSwitch = !app.busy && app.loaded && (
-        !session.active || (session.tunCaptured && session.phase in setOf(SessionPhase.Connected, SessionPhase.Degraded, SessionPhase.RecoveryRequired))
+    val currentGear = NodeCatalog.deriveShieldGear(app.profile)
+    val editable = app.loaded && !app.busy && !session.active
+    val canSwitch = app.loaded && !app.busy && session.canSwitchFront()
+    val action = connectionAction(app, session)
+    val error = app.errorCode ?: session.errorCode
+    val tlsFailure = front?.let { app.nodeDelayErrors[it.id] == "PING_TLS_FAILED" } == true
+    val fault = NodeCatalog.diagnoseMobileFault(
+        errorCode = if (tlsFailure && (error == null || error == "NO_HEALTHY_FRONT")) "PING_TLS_FAILED" else error,
+        hasDeclaredInsecure = front?.declaredInsecureTls == true,
+        allowInsecureTls = app.profile.allowInsecureTls,
+        topologyMode = app.profile.topologyMode,
     )
-    val exitValid = isSingleHop || (
-        app.profile.exitHost.isNotBlank() &&
-            (!app.profile.exitAuthenticationRequired || (app.profile.exitUsername.isNotEmpty() && app.profile.exitPassword.isNotEmpty()))
-    )
-    val canConnect = app.loaded && !app.busy && session.phase != SessionPhase.Unconfigured &&
-        front != null && front.rejection.isEmpty() && front.id !in app.profile.excludedFrontIds && exitValid
+    fun openExit() {
+        onDismissError()
+        showExit = true
+    }
 
     val heroContainerColor = when (session.phase) {
-        SessionPhase.Connected -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
-        SessionPhase.Connecting, SessionPhase.Probing, SessionPhase.Degraded -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+        SessionPhase.Connected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        SessionPhase.Connecting, SessionPhase.Probing, SessionPhase.Degraded -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+        SessionPhase.RecoveryRequired -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
         else -> MaterialTheme.colorScheme.surface
     }
     val heroBorderColor = when (session.phase) {
-        SessionPhase.Connected -> MaterialTheme.colorScheme.secondary
+        SessionPhase.Connected -> MaterialTheme.colorScheme.primary
         SessionPhase.Connecting, SessionPhase.Probing, SessionPhase.Degraded -> MaterialTheme.colorScheme.tertiary
+        SessionPhase.RecoveryRequired -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.outlineVariant
     }
 
@@ -100,316 +117,214 @@ internal fun ConnectionScreen(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        app.errorCode?.let { code -> item { ErrorNotice(code, onDismissError) } }
-        session.errorCode?.takeIf { it != app.errorCode }?.let { code -> item { ErrorNotice(code) } }
-        localHint?.let { hint ->
+        if (!app.loaded && !session.active) {
+            item { SupportingText("正在读取配置…") }
+        } else if (action == ConnectionAction.Import) {
             item {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
-                    shape = MaterialTheme.shapes.medium,
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(hint, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                        TextButton(onClick = { localHint = null }) { Text("好") }
-                    }
+                Section("导入订阅或节点") {
+                    SupportingText("导入后会选中一个可用节点，点击「连接」即可使用。")
+                    ImportActions(app, editable, onImportText, onImportQrImage, onImportFile, onDismissError)
                 }
             }
-        }
-
-        // Empty State: Zero-Friction 1-Tap Onboarding
-        if (app.nodes.isEmpty()) {
+        } else {
             item {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface,
+                    color = heroContainerColor,
                     shape = MaterialTheme.shapes.large,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    tonalElevation = 2.dp,
+                    border = BorderStroke(1.dp, heroBorderColor),
                 ) {
                     Column(
-                        Modifier.fillMaxWidth().padding(22.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        Modifier.fillMaxWidth().padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text(
-                            "欢迎使用 OmniProxy",
-                            style = MaterialTheme.typography.headlineSmall,
-                            modifier = Modifier.semantics { heading() },
-                        )
-                        SupportingText("复制机场订阅链接或节点分享链后，点击下方按钮即可一键导入并连接。")
-                        Button(
-                            onClick = {
-                                val cm = context.getSystemService(ClipboardManager::class.java)
-                                val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }
-                                    ?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                                if (clip.isBlank()) {
-                                    localHint = "剪贴板为空，请先复制订阅链接或分享链，或点击下方「输入链接」"
-                                } else {
-                                    localHint = null
-                                    if (onImportClipboard != null) {
-                                        onImportClipboard(clip)
-                                    } else {
-                                        onOpenOmniTools()
-                                    }
-                                }
-                            },
-                            enabled = app.loaded && !app.busy,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
-                        ) {
-                            Text("从剪贴板一键导入", style = MaterialTheme.typography.labelLarge)
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            if (onImportQrImage != null) {
-                                OutlinedButton(
-                                    onClick = onImportQrImage,
-                                    enabled = app.loaded && !app.busy,
-                                    modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                                ) {
-                                    Text("识别二维码")
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onOpenProfile,
-                                modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                            ) {
-                                Text("输入订阅链接")
-                            }
-                        }
-                    }
-                }
-            }
-            return@LazyColumn
-        }
-
-        // 1. Clean Hero Card
-        item {
-            Surface(
-                color = heroContainerColor,
-                shape = MaterialTheme.shapes.large,
-                border = BorderStroke(1.dp, heroBorderColor),
-                tonalElevation = 2.dp,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            if (app.loaded) SessionLabels.title(session) else "正在读取配置...",
+                            SessionLabels.title(session),
                             style = MaterialTheme.typography.headlineLarge,
-                            modifier = Modifier.semantics { heading() },
+                            modifier = Modifier.semantics { heading(); liveRegion = LiveRegionMode.Polite },
                         )
-                        if (session.ipv4 != null) {
-                            StatusBadge(label = "IP: ${session.ipv4}")
-                        }
-                    }
-
-                    SupportingText(
-                        when {
-                            !app.loaded -> "正在初始化引擎与分流规则..."
-                            session.active -> SessionLabels.detail(session, singleHop = isSingleHop)
-                            !isSingleHop && !exitValid -> "请先在下方粘贴或填写静态 SOCKS5 落地出口"
-                            else -> if (isSingleHop) "普通代理已就绪 · 点击下方一键连接" else "链式落地已就绪（${app.profile.exitHost}:${app.profile.exitPort}）"
-                        },
-                    )
-
-                    if (session.phase in setOf(SessionPhase.Connecting, SessionPhase.Probing, SessionPhase.Disconnecting)) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                    }
-
-                    Button(
-                        onClick = if (session.active) onDisconnect else onConnect,
-                        enabled = if (session.active) session.phase != SessionPhase.Disconnecting else canConnect,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    ) {
-                        Text(
-                            when {
-                                session.phase == SessionPhase.Disconnecting -> "正在断开..."
-                                session.phase in setOf(SessionPhase.Connecting, SessionPhase.Probing) -> "取消连接"
-                                session.active -> "断开连接"
-                                session.phase == SessionPhase.RecoveryRequired -> "重试连接"
-                                else -> "一键连接"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-
-                    if (!session.active) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (onToggleTopology != null) {
-                                FilterChip(
-                                    selected = isSingleHop,
-                                    enabled = !app.busy,
-                                    onClick = { if (!isSingleHop) onToggleTopology("single") },
-                                    label = { Text("普通代理") },
+                        if (front != null) {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    front.name.ifBlank { "未命名节点" },
+                                    Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 )
-                                FilterChip(
-                                    selected = !isSingleHop,
-                                    enabled = !app.busy,
-                                    onClick = { if (isSingleHop) onToggleTopology("chain") },
-                                    label = { Text("链式落地") },
-                                )
-                            }
-                            if (onSetPreset != null) {
-                                FilterChip(
-                                    selected = app.profile.preset == "chinaDirect",
-                                    enabled = !app.busy && !app.ruleError,
-                                    onClick = {
-                                        if (app.profile.preset != "chinaDirect") onSetPreset("chinaDirect")
-                                    },
-                                    label = { Text("智能分流") },
-                                )
-                                FilterChip(
-                                    selected = app.profile.preset == "allProxy",
-                                    enabled = !app.busy,
-                                    onClick = {
-                                        if (app.profile.preset != "allProxy") onSetPreset("allProxy")
-                                    },
-                                    label = { Text("全局代理") },
-                                )
+                                if (frontDelay != null) {
+                                    StatusBadge(if (frontDelay > 0) "$frontDelay ms" else NodeCatalog.formatPingErrorLabel(app.nodeDelayErrors[front.id]))
+                                }
                             }
                         }
-                    }
-                }
-            }
-        }
-
-        // 2. Inline Chain Exit Quick-Paste Card (only in Chain mode when disconnected)
-        if (!isSingleHop && !session.active && onSaveQuickExit != null) {
-            item {
-                Section("固定 SOCKS5 落地出口") {
-                    if (app.profile.exitHost.isNotBlank()) {
-                        SupportingText(
-                            "当前落地：${app.profile.exitHost}:${app.profile.exitPort}" +
-                                if (app.profile.exitAuthenticationRequired) "（已加密保存密码）" else "（免密）",
-                        )
-                    } else {
-                        SupportingText("支持直接粘贴 ip:端口:账号:密码 或 socks5://账号:密码@ip:端口")
-                    }
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedTextField(
-                            value = quickExitInput,
-                            onValueChange = { quickExitInput = it },
-                            singleLine = true,
-                            enabled = !app.busy,
-                            label = { Text("粘贴落地 IP（ip:端口:账号:密码）") },
-                            modifier = Modifier.weight(1f),
-                        )
+                        if (session.active || action in setOf(ConnectionAction.Choose, ConnectionAction.Settings, ConnectionAction.SetExit)) {
+                            SupportingText(when (action) {
+                                ConnectionAction.SetExit -> "链式模式需要有效的 SOCKS5 出口和凭证。"
+                                ConnectionAction.Choose -> "请选择一个可用节点。"
+                                ConnectionAction.Settings -> if (availableCount == 0) "没有可选节点，请在订阅页恢复节点或更换订阅。" else "请检查订阅页中的连接设置。"
+                                else -> SessionLabels.detail(session, isSingleHop)
+                            })
+                        }
+                        if (session.active) {
+                            SupportingText(
+                                (if (isSingleHop) "单跳" else "链式 · ${app.profile.exitHost}:${app.profile.exitPort}") +
+                                    if (app.profile.preset == "chinaDirect") " · 国内直连" else " · 全局代理",
+                            )
+                        }
+                        if (action == ConnectionAction.Cancel || action == ConnectionAction.Stopping) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
                         Button(
                             onClick = {
-                                val parsed = QuickExitParser.parse(quickExitInput)
-                                if (parsed == null) {
-                                    localHint = "无法识别落地格式，请粘贴如 154.12.34.56:10800:user:pass"
-                                } else {
-                                    onSaveQuickExit(parsed.host, parsed.port, parsed.username, parsed.password)
-                                    quickExitInput = ""
-                                    localHint = "已识别并保存落地出口：${parsed.host}:${parsed.port}"
+                                when (action) {
+                                    ConnectionAction.Cancel, ConnectionAction.Disconnect -> onDisconnect()
+                                    ConnectionAction.Choose -> showFronts = true
+                                    ConnectionAction.SetExit -> openExit()
+                                    ConnectionAction.Settings, ConnectionAction.Import -> onOpenProfile()
+                                    ConnectionAction.Connect, ConnectionAction.Retry -> onConnect()
+                                    ConnectionAction.Stopping -> Unit
                                 }
                             },
-                            enabled = !app.busy && quickExitInput.isNotBlank(),
-                            modifier = Modifier.heightIn(min = 52.dp),
-                        ) {
-                            Text("保存")
+                            enabled = action != ConnectionAction.Stopping && (session.active || editable),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                        ) { Text(action.label, style = MaterialTheme.typography.titleMedium) }
+                        if (availableCount > 0 && action != ConnectionAction.Choose) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { showFronts = true }, enabled = canSwitch,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) { Text("换节点 ($availableCount)") }
+                                OutlinedButton(
+                                    onClick = if (session.active) onBatchPing else onPickFastest,
+                                    enabled = canSwitch,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                ) { Text(if (session.active) "仅测速" else "测速并选优") }
+                            }
                         }
                     }
                 }
             }
         }
-
-        // 3. Compact Node Switcher Card
-        item {
-            Section("当前节点") {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            front?.name?.ifBlank { "未命名节点" } ?: "尚未选择节点",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics {
-                                contentDescription = front?.name?.ifBlank { "未命名节点" } ?: "尚未选择节点"
+        if (fault != null && !session.active && fault.remedyKind != null && fault.remedyLabel != null) {
+            item {
+                Surface(color = MaterialTheme.colorScheme.errorContainer, shape = MaterialTheme.shapes.medium) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(fault.title, style = MaterialTheme.typography.titleMedium)
+                        Text(fault.detail, style = MaterialTheme.typography.bodyMedium)
+                        if (error == "NO_HEALTHY_FRONT") Text("未切换节点。", style = MaterialTheme.typography.bodyMedium)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                enabled = editable,
+                                onClick = {
+                                    when (fault.remedyKind) {
+                                        MobileRemedyKind.ENABLE_INSECURE_TLS -> confirmTls = true
+                                        MobileRemedyKind.PICK_FASTEST -> onPickFastest()
+                                        MobileRemedyKind.OPEN_EXIT_CONFIG -> openExit()
+                                        MobileRemedyKind.SWITCH_SINGLE -> onToggleTopology("single")
+                                    }
+                                },
+                            ) { Text(fault.remedyLabel) }
+                            if (app.errorCode != null && !tlsFailure) TextButton(onClick = onDismissError) { Text("知道了") }
+                        }
+                    }
+                }
+            }
+        } else if (error != null) {
+            item { ErrorNotice(error, if (app.errorCode != null) onDismissError else null) }
+        }
+        if (app.loaded && !session.active && availableCount > 0) {
+            item {
+                Section("连接设置") {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = isSingleHop, enabled = editable,
+                            onClick = { if (!isSingleHop) onToggleTopology("single") },
+                            label = { Text("单跳") }, modifier = Modifier.weight(1f),
+                        )
+                        FilterChip(
+                            selected = !isSingleHop, enabled = editable,
+                            onClick = {
+                                if (isSingleHop && app.profile.exitHost.isBlank()) openExit()
+                                else if (isSingleHop) onToggleTopology("chain")
                             },
-                        )
-                        front?.let {
-                            SupportingText("${protocolLabel(it.protocol)} · ${it.server}:${it.port}")
-                        }
-                    }
-                    if (frontDelay != null) {
-                        StatusBadge(
-                            label = if (frontDelay > 0) "${frontDelay} ms" else "超时",
-                            containerColor = if (frontDelay > 0) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.errorContainer,
-                            contentColor = if (frontDelay > 0) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                            label = { Text("链式") }, modifier = Modifier.weight(1f),
                         )
                     }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { showFronts = true },
-                        enabled = app.nodes.isNotEmpty() && canSwitch,
-                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                    ) {
-                        Text(if (session.active) "在线换节点" else "切换节点 (${app.nodes.size})")
-                    }
-                    if (onBatchPing != null) {
-                        OutlinedButton(
-                            onClick = onBatchPing,
-                            enabled = !app.busy && app.nodes.isNotEmpty(),
-                            modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                        ) {
-                            Text("一键测速")
+                    if (!isSingleHop && action != ConnectionAction.SetExit) {
+                        TextButton(onClick = { openExit() }, enabled = editable) {
+                            Text("固定出口  ${app.profile.exitHost}:${app.profile.exitPort}  ·  修改", maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                }
-                if (app.nodeDelays.isNotEmpty() && !session.active && onPickFastest != null) {
-                    TextButton(onClick = onPickFastest) {
-                        Text("自动选中最低延迟节点")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = app.profile.preset == "chinaDirect", enabled = editable && !app.ruleError,
+                            onClick = { if (app.profile.preset != "chinaDirect") onSetPreset("chinaDirect") },
+                            label = { Text("国内直连") }, modifier = Modifier.weight(1f),
+                        )
+                        FilterChip(
+                            selected = app.profile.preset == "allProxy", enabled = editable,
+                            onClick = { if (app.profile.preset != "allProxy") onSetPreset("allProxy") },
+                            label = { Text("全局代理") }, modifier = Modifier.weight(1f),
+                        )
                     }
+                    if (app.ruleError) SupportingText("分流规则不可用，请选择全局代理。")
                 }
             }
-        }
-
-        // 4. Lightweight Footer Links
-        item {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                TextButton(onClick = onOpenProfile) { Text("管理订阅与落地") }
-                TextButton(onClick = onOpenOmniTools) { Text("二维码与高级工具") }
+            item {
+                ExpandableSection("更多连接选项", subtitle = currentGear.title) {
+                    listOf(MobileShieldGear.SPEED, MobileShieldGear.STEALTH, MobileShieldGear.STRICT).forEach { gear ->
+                        ChoiceRow(gear.title, gear.subtitle, gear == currentGear, editable) {
+                            if (gear != currentGear) onApplyShieldGear(gear)
+                        }
+                    }
+                }
             }
         }
     }
 
+    if (showExit) {
+        ConnectionInputDialog(
+            app = app, enabled = editable, forExit = true, onDismiss = { showExit = false },
+            onSubmit = { text ->
+                QuickExitParser.parse(text)?.let { onSaveQuickExit(it.host, it.port, it.username, it.password) }
+            },
+            onClearError = onDismissError,
+        )
+    }
+    if (confirmTls) {
+        AlertDialog(
+            onDismissRequest = { confirmTls = false },
+            title = { Text("允许跳过证书校验？") },
+            text = { Text("此设置会影响订阅中声明跳过校验的所有节点，可能无法验证服务器身份。仅在信任来源时开启。") },
+            dismissButton = { TextButton(onClick = { confirmTls = false }) { Text("取消") } },
+            confirmButton = {
+                TextButton(enabled = editable, onClick = {
+                    confirmTls = false
+                    onEnableInsecureTlsAndReping()
+                }) { Text("允许并重测") }
+            },
+        )
+    }
+
     if (showFronts) {
-        val sortedPickerNodes = remember(app.nodes, app.nodeDelays, pickerQuery) {
+        val sortedPickerNodes = remember(cleanNodes, app.nodeDelays, pickerQuery, selectedRegionCode) {
             val q = pickerQuery.trim().lowercase()
-            app.nodes
+            cleanNodes
                 .filter { n ->
-                    q.isEmpty() || n.name.lowercase().contains(q) || n.protocol.lowercase().contains(q) || n.server.lowercase().contains(q)
+                    val regionMatch = selectedRegionCode == NodeRegion.ALL.code ||
+                        NodeCatalog.detectNodeRegion(n.name).code == selectedRegionCode
+                    val queryMatch = q.isEmpty() ||
+                        n.name.lowercase().contains(q) ||
+                        n.protocol.lowercase().contains(q) ||
+                        n.server.lowercase().contains(q)
+                    regionMatch && queryMatch
                 }
                 .sortedBy { n ->
                     val ms = app.nodeDelays[n.id] ?: -1L
@@ -418,7 +333,7 @@ internal fun ConnectionScreen(
         }
         AlertDialog(
             onDismissRequest = { showFronts = false },
-            title = { Text(if (session.active) "在线切换节点" else "选择代理节点") },
+            title = { Text(if (session.active) "在线切换节点" else "选择节点") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -426,10 +341,27 @@ internal fun ConnectionScreen(
                         onValueChange = { pickerQuery = it },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("搜索节点名称或地区") },
+                        label = { Text("搜索地区、节点名称或协议") },
                     )
+                    if (regionPills.size > 1) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            regionPills.forEach { (region, count) ->
+                                FilterChip(
+                                    selected = selectedRegionCode == region.code,
+                                    onClick = { selectedRegionCode = region.code },
+                                    label = { Text("${region.flag} ${region.label} ($count)") },
+                                )
+                            }
+                        }
+                    }
+                    if (sortedPickerNodes.isEmpty()) SupportingText("没有匹配的节点，请调整搜索条件。")
                     LazyColumn(
-                        Modifier.heightIn(max = 380.dp),
+                        Modifier.heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(sortedPickerNodes, key = { it.id }) { node ->
@@ -439,14 +371,30 @@ internal fun ConnectionScreen(
                                 excluded = node.id in app.profile.excludedFrontIds,
                                 selectionEnabled = canSwitch,
                                 delayMs = app.nodeDelays[node.id],
+                                delayErrorCode = app.nodeDelayErrors[node.id],
                                 onSelect = {
                                     onSelectFront(node.id)
                                     showFronts = false
                                 },
                             )
                         }
+                        if (incompatibleNodes.isNotEmpty()) {
+                            item {
+                                ExpandableSection(
+                                    title = "已收纳 ${incompatibleNodes.size} 个暂不支持节点",
+                                    initiallyExpanded = false,
+                                ) {
+                                    incompatibleNodes.forEach { item ->
+                                        SupportingText("${item.name} · ${SessionLabels.error(item.rejection)}")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            },
+            dismissButton = {
+                TextButton(onClick = onBatchPing, enabled = canSwitch) { Text(if (app.busy) "测速中…" else "仅测速") }
             },
             confirmButton = {
                 TextButton(onClick = { showFronts = false }) { Text("关闭") }

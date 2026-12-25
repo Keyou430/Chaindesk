@@ -97,7 +97,15 @@ class OmniProxyOnlyService : Service(), PlatformCallbacks {
             .put("preset", profile.preset)
             .put("ruleVersion", state.ruleVersion)
             .put("enableUdp", profile.enableUdp)
-            .put("antiDpi", JSONObject().put("enableFragment", profile.enableFragment).put("enableNoise", profile.enableNoise).put("enableMux", false))
+            .put("blockQuic", profile.blockQuic)
+            .put("allowInsecureTls", profile.allowInsecureTls)
+            .put(
+                "antiDpi",
+                JSONObject()
+                    .put("enableFragment", profile.enableFragment)
+                    .put("enableNoise", profile.enableNoise)
+                    .put("enableMux", profile.enableMux),
+            )
         if (profile.topologyMode != "single" && profile.exitHost.isNotEmpty()) {
             omni.put("exit", JSONObject().put("host", profile.exitHost).put("port", profile.exitPort).put("username", profile.exitUsername).put("password", profile.exitPassword))
         }

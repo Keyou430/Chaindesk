@@ -1,5 +1,6 @@
 package dev.chaindesk.android.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,7 +12,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -21,6 +23,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,7 +42,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.unit.dp
 import dev.chaindesk.android.AppModel
-import dev.chaindesk.android.session.SessionPhase
 
 @Composable
 fun ChainDeskApp(
@@ -62,6 +64,13 @@ fun ChainDeskApp(
         android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
     var tvMode by rememberSaveable { mutableStateOf(isTelevisionDefault) }
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var pendingTab by rememberSaveable { mutableIntStateOf(-1) }
+    fun navigate(destination: Int) {
+        if (destination == tab) return
+        if (tab == 1 && editor.hasChanges) pendingTab = destination
+        else if (destination == 4) tvMode = true
+        else tab = destination
+    }
     LaunchedEffect(app.loaded, app.revision) {
         if (app.loaded) editor.load(app.profile, app.revision)
     }
@@ -80,6 +89,22 @@ fun ChainDeskApp(
             }
             return@ChainDeskTheme
         }
+        BackHandler(enabled = tab != 0) { navigate(0) }
+        if (pendingTab >= 0) {
+            AlertDialog(
+                onDismissRequest = { pendingTab = -1 },
+                title = { Text("有未保存的设置") },
+                text = { Text("返回编辑可保存修改，直接离开将放弃本次修改。") },
+                dismissButton = { TextButton(onClick = { pendingTab = -1 }) { Text("继续编辑") } },
+                confirmButton = {
+                    TextButton(onClick = {
+                        editor.discardChanges()
+                        if (pendingTab == 4) tvMode = true else tab = pendingTab
+                        pendingTab = -1
+                    }) { Text("放弃并离开") }
+                },
+            )
+        }
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
@@ -88,35 +113,31 @@ fun ChainDeskApp(
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                                .padding(horizontal = 20.dp, vertical = 2.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                "OmniProxy",
-                                style = MaterialTheme.typography.titleLarge,
-                                modifier = Modifier.weight(1f),
-                            )
-                            StatusBadge(
-                                label = when (session.phase) {
-                                    SessionPhase.Connected -> "● 已连接"
-                                    SessionPhase.Connecting, SessionPhase.Probing -> "● 连接中"
-                                    SessionPhase.Degraded -> "● 待恢复"
-                                    else -> "○ 未连接"
-                                },
-                                containerColor = when (session.phase) {
-                                    SessionPhase.Connected -> MaterialTheme.colorScheme.secondaryContainer
-                                    SessionPhase.Connecting, SessionPhase.Probing, SessionPhase.Degraded -> MaterialTheme.colorScheme.tertiaryContainer
-                                    else -> MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                contentColor = when (session.phase) {
-                                    SessionPhase.Connected -> MaterialTheme.colorScheme.onSecondaryContainer
-                                    SessionPhase.Connecting, SessionPhase.Probing, SessionPhase.Degraded -> MaterialTheme.colorScheme.onTertiaryContainer
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                            androidx.compose.material3.TextButton(onClick = { tvMode = true }) {
-                                Text("TV 视图", style = MaterialTheme.typography.labelMedium)
+                            if (tab == 1 && editor.hasChanges) {
+                                Text("未保存", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                                TextButton(enabled = !app.busy, onClick = {
+                                    editor.discardChanges()
+                                    model.clearError()
+                                }) { Text("撤销") }
+                                Button(
+                                    enabled = app.loaded && !app.busy && !session.active,
+                                    onClick = { editor.validatedProfile()?.let(model::saveProfile) },
+                                ) { Text("保存设置") }
+                            } else {
+                                Text("OmniProxy", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                                TextButton(onClick = { navigate(4) }) {
+                                    Text("电视模式", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        }
+                        if (tab == 1 && editor.hasChanges) {
+                            (editor.errorCode ?: app.errorCode)?.let {
+                                Text(SessionLabels.error(it), Modifier.padding(horizontal = 20.dp, vertical = 6.dp),
+                                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                         if (app.busy || !app.loaded) {
@@ -132,14 +153,14 @@ fun ChainDeskApp(
                     containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = 2.dp,
                 ) {
-                    listOf("首页", "订阅", "工具", "诊断").forEachIndexed { index, title ->
+                    listOf("连接", "订阅", "工具", "诊断").forEachIndexed { index, title ->
                         NavigationBarItem(
                             selected = tab == index,
-                            onClick = { tab = index },
+                            onClick = { navigate(index) },
                             icon = {
                                 Icon(
                                     imageVector = navigationIcons[index],
-                                    contentDescription = title,
+                                    contentDescription = null,
                                     modifier = Modifier.size(22.dp),
                                 )
                             },
@@ -159,25 +180,28 @@ fun ChainDeskApp(
                             onDisconnect = onDisconnect,
                             onSelectFront = { if (session.active) onSwitchFront(it) else model.selectFront(it) },
                             onOpenProfile = { tab = 1 },
-                            onOpenOmniTools = { tab = 2 },
+                            onImportFile = onImportFile,
                             onToggleTopology = model::setTopologyMode,
                             onSetPreset = model::setRoutingPreset,
-                            onImportClipboard = model::importClipboardOrDeepLink,
+                            onImportText = model::importClipboardOrDeepLink,
                             onImportQrImage = onImportQrImage,
                             onSaveQuickExit = model::saveQuickExit,
                             onBatchPing = model::batchPingNodes,
-                            onPickFastest = { model.selectFastestHealthyFront() },
+                            onPickFastest = model::pingAndSelectFastest,
+                            onApplyShieldGear = model::applyShieldGear,
+                            onEnableInsecureTlsAndReping = model::enableInsecureTlsAndReping,
                             onDismissError = model::clearError,
                         )
                         1 -> ProfileScreen(
-                            app, session, editor, onImportFile, model::importUrl, model::saveProfile,
+                            app, session, editor, onImportFile, onImportQrImage, model::importClipboardOrDeepLink,
+                            model::refreshRemoteSubscription,
                             onSelectFront = { if (session.active) onSwitchFront(it) else model.selectFront(it) },
                             onExcludeFront = model::excludeFront,
                             onForgetCredentials = model::forgetCredentials,
                             onResetProfile = model::resetProfile,
                             onDismissError = model::clearError,
                         )
-                        2 -> OmniToolsScreen(app, model, onImportQrImage = onImportQrImage)
+                        2 -> OmniToolsScreen(app, model, session.active)
                         else -> DiagnosticsScreen(app, diagnosticPreview, diagnosticHash, onPreviewDiagnostics, onExportDiagnostics, model::clearError)
                     }
                 }
@@ -205,7 +229,7 @@ private val navigationIcons = List(4) { index ->
             strokeLineJoin = StrokeJoin.Round,
         ) {
             when (index) {
-                // 0: Shield / Tunnel Connect
+                // 0: Shield / Optical Bay
                 0 -> {
                     moveTo(12f, 3f)
                     lineTo(19f, 6f)
@@ -218,7 +242,7 @@ private val navigationIcons = List(4) { index ->
                     lineTo(11.3f, 13.8f)
                     lineTo(15f, 10.1f)
                 }
-                // 1: Sliders / Profile Config
+                // 1: Sliders / Subscription Config
                 1 -> {
                     moveTo(4f, 6f); lineTo(20f, 6f)
                     moveTo(4f, 12f); lineTo(20f, 12f)
@@ -227,7 +251,7 @@ private val navigationIcons = List(4) { index ->
                     moveTo(16f, 10f); lineTo(16f, 14f)
                     moveTo(10f, 16f); lineTo(10f, 20f)
                 }
-                // 2: Bolt / Omni Dual-Core Workbench
+                // 2: Bolt / Core Lab
                 2 -> {
                     moveTo(13f, 2.5f)
                     lineTo(5.5f, 13.5f)
@@ -237,7 +261,7 @@ private val navigationIcons = List(4) { index ->
                     lineTo(12.5f, 10.5f)
                     close()
                 }
-                // 3: Pulse / Diagnostics
+                // 3: Pulse / Diagnostics & Observe
                 else -> {
                     moveTo(3f, 12f)
                     lineTo(7f, 12f)

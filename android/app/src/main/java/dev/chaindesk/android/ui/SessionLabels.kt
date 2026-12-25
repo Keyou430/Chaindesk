@@ -5,45 +5,39 @@ import dev.chaindesk.android.session.SessionState
 
 object SessionLabels {
     fun title(state: SessionState): String = when (state.phase) {
-        SessionPhase.Unconfigured -> "尚未完成配置"
-        SessionPhase.Ready -> "就绪 · 可一键连接"
-        SessionPhase.Connecting -> "正在建立加密隧道"
-        SessionPhase.Probing -> "正在执行连通性预检"
-        SessionPhase.Connected -> "双核隧道运行中"
-        SessionPhase.Degraded -> "链路需要恢复"
-        SessionPhase.Disconnecting -> "正在安全断开"
-        SessionPhase.Disconnected -> "已断开连接"
-        SessionPhase.RecoveryRequired -> "连接未完成"
+        SessionPhase.Unconfigured -> "待配置"
+        SessionPhase.Ready -> "准备就绪"
+        SessionPhase.Connecting -> "正在连接"
+        SessionPhase.Probing -> "正在验证连接"
+        SessionPhase.Connected -> "已连接"
+        SessionPhase.Degraded -> "连接异常"
+        SessionPhase.Disconnecting -> "正在断开"
+        SessionPhase.Disconnected -> "已断开"
+        SessionPhase.RecoveryRequired -> "连接失败"
     }
 
     fun detail(state: SessionState, singleHop: Boolean = false): String = when (state.phase) {
-        SessionPhase.Unconfigured -> if (singleHop) {
-            "请先在“配置”或“全能”页面导入订阅或粘贴分享链，并选择一个可用节点。"
-        } else {
-            "导入订阅并配置固定 SOCKS5 出口（或切换为单跳直连模式），即可启动连接。"
-        }
-        SessionPhase.Ready -> if (singleHop) {
-            "连接后将自动调度双核引擎完成真连接可达性检查，并实时观察出口 IPv4。"
-        } else {
-            "连接后将验证前置节点至固定出口的整链 HTTPS 可达性，并单独观察出口 IPv4。"
-        }
-        SessionPhase.Connecting -> if (singleHop) {
-            "正在拉起双核代理引擎与本地 TUN 网络栈，可随时取消。"
-        } else {
-            "正在建立前置与固定出口级联链路，可随时取消。"
-        }
-        SessionPhase.Probing -> "VPN 已接管流量；正在验证加密链路 HTTPS 可达性。"
-        SessionPhase.Connected -> "加密链路 HTTPS 预检已通过，出口 IPv4 实时观测结果见下方。"
-        SessionPhase.Degraded -> if (state.tunCaptured) "VPN 仍接管流量以防泄漏；可在线切换节点或断开重连。" else "当前链路不可用，请检查配置后重试。"
-        SessionPhase.Disconnecting -> "正在停止双核进程并释放系统 VPN 接口，请稍候。"
-        SessionPhase.Disconnected -> "VPN 已释放接管，可随时切换节点、修改模式或重新连接。"
-        SessionPhase.RecoveryRequired -> if (state.tunCaptured) "VPN 仍保持保护状态，请切换可用节点或断开后重试。" else "本次连接未完成，请查看下方诊断提示并重试。"
+        SessionPhase.Unconfigured -> "请检查节点和连接设置。"
+        SessionPhase.Ready -> "首次连接需要允许系统 VPN 授权。"
+        SessionPhase.Connecting -> if (singleHop) "正在连接所选节点。" else "正在通过节点连接固定出口。"
+        SessionPhase.Probing -> "VPN 已接管流量，正在验证网络是否可用。"
+        SessionPhase.Connected -> state.ipv4?.let { "出口 IPv4  $it" } ?: "连接已通过验证。"
+        SessionPhase.Degraded, SessionPhase.RecoveryRequired -> if (state.tunCaptured) "VPN 仍在接管流量，请切换节点或断开连接。" else "请检查网络或更换节点后重试。"
+        SessionPhase.Disconnecting -> "正在释放系统 VPN。"
+        SessionPhase.Disconnected -> "可以更换节点或重新连接。"
     }
 
     fun code(value: String): String = value.takeIf { it.matches(Regex("[A-Z][A-Z0-9_]{0,63}")) } ?: "UNKNOWN_ERROR"
 
     fun error(code: String): String = when (code) {
         "NO_VALID_FRONT" -> "没有可用节点，请先导入有效订阅或解除节点排除。"
+        "NO_HEALTHY_FRONT" -> "本次测速没有可用节点，已保留原选择。请检查网络或更新订阅。"
+        "SELECTION_CHANGED" -> "连接或配置已变化，本次测速未切换节点。"
+        "PROFILE_BUSY" -> "配置正在更新，请稍后重试。"
+        "CLIPBOARD_EMPTY" -> "剪贴板没有可用文本，请先复制订阅或节点链接。"
+        "QR_NOT_FOUND", "QR_FINDER_NOT_FOUND", "QR_IMAGE_DECODE_FAILED", "QR_IMAGE_DIMENSIONS_INVALID",
+        "QR_VERSION_UNSUPPORTED", "QR_PAYLOAD_EMPTY", "QR_SEGMENT_MODE_UNSUPPORTED", "QR_SEGMENT_CORRUPT",
+        "QR_SEGMENT_TRUNCATED" -> "未能识别二维码，请选择清晰完整的图片或直接粘贴链接。"
         "EXIT_ADDRESS_INVALID" -> "链式模式下请输入有效的出口 IPv4 或域名（若无需固定出口可切换为单跳直连）。"
         "EXIT_PORT_INVALID" -> "出口端口应为 1 至 65535 的整数。"
         "EXIT_AUTH_INVALID" -> "用户名和密码必须同时填写，各为 1 至 255 个 UTF-8 字节。"
@@ -56,7 +50,7 @@ object SessionLabels {
         "VPN_DENIED", "VPN_PERMISSION_DENIED" -> "VPN 系统授权未通过，请再次点击连接并确认授权。"
         "NOTIFICATION_REQUIRED" -> "请允许通知权限，以便查看常驻 VPN 状态与快捷断开操作。"
         "EDIT_REQUIRES_DISCONNECT" -> "请先断开当前 VPN 会话，再修改配置。"
-        "SUBSCRIPTION_TOO_LARGE", "DOWNLOAD_TOO_LARGE" -> "订阅超过 10 MiB 或节点数量限制。"
+        "SUBSCRIPTION_TOO_LARGE", "DOWNLOAD_TOO_LARGE" -> "文件超过 10 MiB 或订阅节点过多。"
         "SUBSCRIPTION_UNSUPPORTED" -> "未识别到有效节点，请检查粘贴的订阅链接、YAML 或分享 URI。"
         "FILE_READ_FAILED" -> "无法读取所选文件，请重新选择。"
         "DOWNLOAD_URL_INVALID" -> "请输入有效的 HTTPS 订阅链接。"
@@ -76,6 +70,12 @@ object SessionLabels {
         "PROFILE_CLEAR_FAILED" -> "清除配置失败，请重试。"
         "PROFILE_INVALID", "PROFILE_TOO_LARGE" -> "配置内容无效或超过限制，请检查表单。"
         "PROBE_TLS_FAILED" -> "链路 HTTPS 证书验证失败。"
+        "PING_TLS_FAILED" -> "节点 TLS 证书验证失败，请检查订阅来源或更换节点。"
+        "PING_DNS_FAILED" -> "节点域名解析失败，请检查网络 DNS。"
+        "PING_TIMEOUT" -> "节点真连接握手超时，可一键测速切换低延迟节点。"
+        "EXIT_REQUIRED_FOR_SINGLE_FRONT_CHAIN" -> "链式模式需要填写静态 SOCKS5 落地出口。"
+        "CHAIN_CYCLE_DETECTED" -> "前置节点与落地出口存在回环冲突，请选用不同节点。"
+        "XRAY_BINARY_NOT_FOUND" -> "随包 Xray 协处理器二进制不可用，请检查安装包完整性。"
         "PROBE_TIMEOUT" -> "链路连通性验证超时，请尝试测速并切换其他节点。"
         "PROBE_REDIRECT", "PROBE_HTTP_STATUS" -> "链路 HTTPS 响应异常，可能存在认证门户拦截。"
         "PROBE_CANCELED" -> "链路验证已取消。"

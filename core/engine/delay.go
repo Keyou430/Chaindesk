@@ -92,6 +92,14 @@ func ComputeBatchPingBudget(nodeCount, concurrency int, perNodeTimeout time.Dura
 	return budget
 }
 
+type BatchPingOptions struct {
+	ResolvedHosts    map[string]string
+	TargetURL        string
+	Concurrency      int
+	Timeout          time.Duration
+	AllowInsecureTLS bool
+}
+
 // BatchMeasureDelay performs inbound-less concurrent real-connection HTTPS 204 latency checks
 // directly over each node's Mihomo ProxyAdapter (matching v2rayNG Real-Ping without opening local ports).
 func BatchMeasureDelay(ctx context.Context, nodes []subscription.Node, rawTargetURL string, concurrency int, timeout time.Duration) []NodeDelayResult {
@@ -101,7 +109,18 @@ func BatchMeasureDelay(ctx context.Context, nodes []subscription.Node, rawTarget
 // BatchMeasureDelayWithResolvedHosts performs BatchMeasureDelay with pre-resolved server IPs
 // so platforms without /etc/resolv.conf (Android UI process) preserve TLS SNI/Host and avoid local DNS failures.
 func BatchMeasureDelayWithResolvedHosts(ctx context.Context, nodes []subscription.Node, resolvedHosts map[string]string, rawTargetURL string, concurrency int, timeout time.Duration) []NodeDelayResult {
-	targetURL := strings.TrimSpace(rawTargetURL)
+	return BatchMeasureDelayWithOptions(ctx, nodes, BatchPingOptions{
+		ResolvedHosts:    resolvedHosts,
+		TargetURL:        rawTargetURL,
+		Concurrency:      concurrency,
+		Timeout:          timeout,
+		AllowInsecureTLS: false,
+	})
+}
+
+// BatchMeasureDelayWithOptions performs inbound-less concurrent delay measurements with explicit TLS/DNS options.
+func BatchMeasureDelayWithOptions(ctx context.Context, nodes []subscription.Node, batchOpts BatchPingOptions) []NodeDelayResult {
+	targetURL := strings.TrimSpace(batchOpts.TargetURL)
 	if targetURL == "" {
 		targetURL = "https://cp.cloudflare.com/generate_204"
 	}
@@ -113,9 +132,11 @@ func BatchMeasureDelayWithResolvedHosts(ctx context.Context, nodes []subscriptio
 		}
 		return out
 	}
+	concurrency := batchOpts.Concurrency
 	if concurrency <= 0 || concurrency > 16 {
 		concurrency = 10
 	}
+	timeout := batchOpts.Timeout
 	if timeout <= 0 || timeout > 15*time.Second {
 		timeout = 4 * time.Second
 	}
@@ -137,7 +158,7 @@ func BatchMeasureDelayWithResolvedHosts(ctx context.Context, nodes []subscriptio
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				results[idx] = measureSingleNodeDelay(ctx, nodes[idx], resolvedHosts, targetURL, timeout)
+				results[idx] = measureSingleNodeDelay(ctx, nodes[idx], batchOpts.ResolvedHosts, targetURL, timeout, batchOpts.AllowInsecureTLS)
 			}
 		}()
 	}
@@ -211,7 +232,16 @@ func classifyPingError(err error) string {
 	return "PING_TIMEOUT_OR_FAILED"
 }
 
-func measureSingleNodeDelay(parentCtx context.Context, node subscription.Node, resolvedHosts map[string]string, targetURL string, timeout time.Duration) NodeDelayResult {
+func isUDPOnlyTransport(protocol string) bool {
+	switch strings.ToLower(protocol) {
+	case "hysteria2", "hysteria", "tuic", "wireguard", "masque":
+		return true
+	default:
+		return false
+	}
+}
+
+func measureSingleNodeDelay(parentCtx context.Context, node subscription.Node, resolvedHosts map[string]string, targetURL string, timeout time.Duration, allowInsecureTLS bool) NodeDelayResult {
 	validated, err := subscription.Validate(node)
 	if err != nil || validated.Rejection != "" {
 		code := validated.Rejection
@@ -220,7 +250,7 @@ func measureSingleNodeDelay(parentCtx context.Context, node subscription.Node, r
 		}
 		return NodeDelayResult{NodeID: node.ID, Name: node.Name, DelayMs: -1, ErrorCode: code}
 	}
-	opts := make(map[string]any, len(validated.Options)+2)
+	opts := make(map[string]any, len(validated.Options)+3)
 	for k, v := range validated.Options {
 		if k != "xray-opts" {
 			opts[k] = v
@@ -239,7 +269,12 @@ func measureSingleNodeDelay(parentCtx context.Context, node subscription.Node, r
 		}
 	}
 	opts["name"] = "PING_" + validated.ID
-	opts["udp"] = false
+	if !isUDPOnlyTransport(validated.Protocol) {
+		opts["udp"] = false
+	}
+	if allowInsecureTLS && validated.DeclaredInsecureTLS {
+		opts["skip-cert-verify"] = true
+	}
 
 	proxyAdapter, err := adapter.ParseProxy(opts)
 	if err != nil {

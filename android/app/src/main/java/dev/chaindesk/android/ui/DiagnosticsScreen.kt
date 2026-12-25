@@ -86,16 +86,16 @@ internal fun DiagnosticsScreen(
         }
         item {
             Section("后台运行") {
-                SupportingText("连接期间由 Android 前台 VPN 服务运行，关闭此页面不会主动断开。请保留状态通知，通过通知或连接页断开。")
-                SupportingText("若设备限制后台运行，可在系统应用设置中检查 ChainDesk 的电池与通知权限。始终开启 VPN、lockdown 与开机自动连接不在当前范围。")
+                SupportingText("连接期间由 Android 前台 VPN 服务运行，关闭此页面不会主动断开。请保留状态通知，通过通知或「链路台」断开。")
+                SupportingText("若设备限制后台运行，可在系统应用设置中检查 OmniProxy 的电池与通知权限。始终开启 VPN、lockdown 与开机自动连接不在当前范围。")
             }
         }
         item {
-            Section("关于 ChainDesk") {
+            Section("关于 OmniProxy") {
                 Text(version, style = MaterialTheme.typography.bodyLarge)
-                SupportingText("独立 Android 固定出口链式代理 · 开发候选")
-                SupportingText("本版本仍需 ARM64 真机、真实两跳、网络切换及协议组合验收。构建成功、模拟器检查或节点格式合法均不能替代验收。")
-                SupportingText("内核：mihomo，随包固定源码与构建输入。规则：MetaCubeX/meta-rules-dat，随包校验，不在运行时联网补齐。")
+                SupportingText("OmniProxy · 双核移动光路引擎 (Mihomo + Xray)")
+                SupportingText("支持单跳直达、链式静态落地、自签证书 opt-in 兼容、分应用接管与 OMNISYNC1 跨端加密同步。")
+                SupportingText("规则：MetaCubeX/meta-rules-dat，随包离线 SHA-256 校验，亦支持在双核工程室 Ed25519 验签热更新。")
                 SupportingText(if (app.ruleVersion.isEmpty()) "规则版本：暂不可用" else "规则版本：${app.ruleVersion}")
             }
         }

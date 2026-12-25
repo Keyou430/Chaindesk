@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "cacheName": "chaindesk-android",
+  "nodeVersion": "26.13.0",
   "artifacts": {
     "jdk": {
       "version": "21.0.13+9",

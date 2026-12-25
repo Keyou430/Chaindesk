@@ -109,7 +109,10 @@ func ParseURI(rawURI string) (Node, bool) {
 	if fields == nil {
 		return Node{}, false
 	}
-	return parseNode(fields), true
+	insecureHint := queryHasInsecureTLS(u.Query())
+	node := parseNode(fields)
+	node.DeclaredInsecureTLS = insecureHint
+	return node, true
 }
 
 func parseURIList(text string, format Format) (Result, bool) {
@@ -133,10 +136,6 @@ func parseURIList(text string, format Format) (Result, bool) {
 		if !ok || !supportedURISchemes[strings.ToLower(schemeRaw)] {
 			return Result{}, false
 		}
-		insecureHint := strings.Contains(line, "allowInsecure=1") ||
-			strings.Contains(line, "allowInsecure=true") ||
-			strings.Contains(line, "insecure=1") ||
-			strings.Contains(line, "insecure=true")
 		node, ok := ParseURI(line)
 		if !ok {
 			continue
@@ -146,7 +145,7 @@ func parseURIList(text string, format Format) (Result, bool) {
 			result.Duplicates++
 		} else {
 			identities[node.ID] = true
-			if node.Rejection == "" && insecureHint {
+			if node.Rejection == "" && node.DeclaredInsecureTLS {
 				deferredInsecure = append(deferredInsecure, node)
 			} else {
 				result.Nodes = append(result.Nodes, node)
@@ -438,20 +437,23 @@ func parseVMessLegacyURI(raw string) (Node, bool) {
 		return Node{}, false
 	}
 	var v struct {
-		PS   string `json:"ps"`
-		Add  string `json:"add"`
-		Port any    `json:"port"`
-		ID   string `json:"id"`
-		Aid  any    `json:"aid"`
-		Scy  string `json:"scy"`
-		Net  string `json:"net"`
-		Type string `json:"type"`
-		Host string `json:"host"`
-		Path string `json:"path"`
-		TLS  string `json:"tls"`
-		SNI  string `json:"sni"`
-		ALPN string `json:"alpn"`
-		FP   string `json:"fp"`
+		PS             string `json:"ps"`
+		Add            string `json:"add"`
+		Port           any    `json:"port"`
+		ID             string `json:"id"`
+		Aid            any    `json:"aid"`
+		Scy            string `json:"scy"`
+		Net            string `json:"net"`
+		Type           string `json:"type"`
+		Host           string `json:"host"`
+		Path           string `json:"path"`
+		TLS            string `json:"tls"`
+		SNI            string `json:"sni"`
+		ALPN           string `json:"alpn"`
+		FP             string `json:"fp"`
+		AllowInsecure  any    `json:"allowInsecure"`
+		SkipCertVerify any    `json:"skip-cert-verify"`
+		Insecure       any    `json:"insecure"`
 	}
 	if json.Unmarshal(decoded, &v) != nil || v.Add == "" {
 		return Node{}, false
@@ -488,7 +490,39 @@ func parseVMessLegacyURI(raw string) (Node, bool) {
 		q.Set("alpn", v.ALPN)
 	}
 	applyCommonStreamQuery(fields, q, false)
-	return parseNode(fields), true
+	node := parseNode(fields)
+	node.DeclaredInsecureTLS = parseFlexibleBool(v.AllowInsecure) || parseFlexibleBool(v.SkipCertVerify) || parseFlexibleBool(v.Insecure)
+	return node, true
+}
+
+func queryHasInsecureTLS(q url.Values) bool {
+	for k, vals := range q {
+		switch strings.ToLower(strings.TrimSpace(k)) {
+		case "allowinsecure", "insecure", "skip-cert-verify":
+			for _, raw := range vals {
+				v := strings.TrimSpace(raw)
+				if v == "1" || strings.EqualFold(v, "true") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func parseFlexibleBool(v any) bool {
+	switch val := v.(type) {
+	case bool:
+		return val
+	case float64:
+		return val == 1
+	case int:
+		return val == 1
+	case string:
+		trimmed := strings.TrimSpace(val)
+		return trimmed == "1" || strings.EqualFold(trimmed, "true")
+	}
+	return false
 }
 
 func parseFlexibleInt(v any) int {

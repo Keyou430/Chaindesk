@@ -116,11 +116,12 @@ func ChainDeskImportRemote(data *C.char, length C.int) *C.char {
 //export ChainDeskBatchPing
 func ChainDeskBatchPing(data *C.char, length C.int) *C.char {
 	var req struct {
-		Nodes         []subscription.Node `json:"nodes"`
-		ResolvedHosts map[string]string   `json:"resolvedHosts,omitempty"`
-		TargetURL     string              `json:"targetUrl"`
-		Concurrency   int                 `json:"concurrency"`
-		TimeoutMs     int                 `json:"timeoutMs"`
+		Nodes            []subscription.Node `json:"nodes"`
+		ResolvedHosts    map[string]string   `json:"resolvedHosts,omitempty"`
+		TargetURL        string              `json:"targetUrl"`
+		Concurrency      int                 `json:"concurrency"`
+		TimeoutMs        int                 `json:"timeoutMs"`
+		AllowInsecureTLS bool                `json:"allowInsecureTls,omitempty"`
 	}
 	if json.Unmarshal(C.GoBytes(unsafe.Pointer(data), length), &req) != nil {
 		return jsonResult(nil, errCode("PING_INPUT_INVALID"))
@@ -138,7 +139,13 @@ func ChainDeskBatchPing(data *C.char, length C.int) *C.char {
 	defer cancel()
 	release := engine.AcquireStandalonePingDialer()
 	defer release()
-	results := engine.BatchMeasureDelayWithResolvedHosts(ctx, req.Nodes, req.ResolvedHosts, req.TargetURL, concurrency, perNodeTimeout)
+	results := engine.BatchMeasureDelayWithOptions(ctx, req.Nodes, engine.BatchPingOptions{
+		ResolvedHosts:    req.ResolvedHosts,
+		TargetURL:        req.TargetURL,
+		Concurrency:      concurrency,
+		Timeout:          perNodeTimeout,
+		AllowInsecureTLS: req.AllowInsecureTLS,
+	})
 	return jsonResult(map[string]any{"results": results}, nil)
 }
 

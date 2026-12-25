@@ -59,6 +59,7 @@ func parseXrayJSON(source []byte) (Result, bool) {
 		return Result{}, false
 	}
 	result := Result{CapabilityVersion: CapabilityVersion, Format: FormatXrayJSON, Nodes: []Node{}}
+	var deferredInsecure []Node
 	identities := make(map[string]bool)
 	parsedAny := false
 	for _, ob := range rawOutbounds {
@@ -73,14 +74,21 @@ func parseXrayJSON(source []byte) (Result, bool) {
 			continue
 		}
 		parsedAny = true
+		insecureHint := declaredInsecureTLS(fields)
 		node := parseNode(fields)
+		node.DeclaredInsecureTLS = insecureHint
 		if identities[node.ID] {
 			result.Duplicates++
 		} else {
 			identities[node.ID] = true
-			result.Nodes = append(result.Nodes, node)
+			if node.Rejection == "" && insecureHint {
+				deferredInsecure = append(deferredInsecure, node)
+			} else {
+				result.Nodes = append(result.Nodes, node)
+			}
 		}
 	}
+	result.Nodes = append(result.Nodes, deferredInsecure...)
 	if !parsedAny {
 		return Result{}, false
 	}
@@ -262,6 +270,9 @@ func applyXrayStreamSettings(fields map[string]any, stream map[string]any) {
 			}
 			if ech, ok := tlsCfg["echConfigList"].(string); ok && ech != "" {
 				attachXrayOpt(fields, "ech-config-list", ech)
+			}
+			if parseFlexibleBool(tlsCfg["allowInsecure"]) {
+				fields["skip-cert-verify"] = true
 			}
 		}
 	case "reality":
